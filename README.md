@@ -20,7 +20,8 @@ The default setup is sized for a server with 2 vCPU and 8 GB of memory.
 
 ```bash
 export HAZELROD_API_KEY=$(openssl rand -hex 32)
-export TEI_TAG=cpu-arm64-1.9   # only on ARM machines
+# Only on ARM machines:
+export TEI_TAG=cpu-arm64-1.9@sha256:798cd7615e060a72ccbdf19aa0ada52289c6a0147490195bafaece6ce04d70f1
 docker compose up -d
 ```
 
