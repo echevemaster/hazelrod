@@ -77,7 +77,7 @@ fn text_fields(index: &IndexMetadata) -> impl Iterator<Item = (String, u32)> {
 // Names are validated by the core to be plain identifiers, so they are safe
 // to place in SQL.
 fn create_table(index: &IndexMetadata) -> String {
-    let mut sql = format!("CREATE TABLE {} (", table(index));
+    let mut sql = format!("CREATE TABLE IF NOT EXISTS {} (", table(index));
     for (column, _) in text_fields(index) {
         let _ = write!(sql, "{column} text indexed, ");
     }
@@ -230,13 +230,26 @@ impl SearchIndex for ManticoreIndex {
         if tables[0]["data"].as_array().is_none_or(Vec::is_empty) {
             return Ok(Vec::new());
         }
-        let body = json!({"table": REGISTRY, "query": {"match_all": {}}, "limit": MAX_RESULTS});
-        let response = self.post("/search", &body).await?;
-        let rows = response["hits"]["hits"].as_array();
         let mut indexes = Vec::new();
-        for row in rows.into_iter().flatten() {
-            let metadata = row["_source"]["metadata"].as_str().unwrap_or_default();
-            indexes.push(serde_json::from_str::<IndexMetadata>(metadata).map_err(failed)?);
+        let mut last = 0_i64;
+        loop {
+            let body = json!({
+                "table": REGISTRY,
+                "query": {"range": {"id": {"gt": last}}},
+                "sort": [{"id": "asc"}],
+                "limit": MAX_RESULTS
+            });
+            let response = self.post("/search", &body).await?;
+            let rows = response["hits"]["hits"].as_array();
+            let rows = rows.ok_or_else(|| failed(&response))?;
+            for row in rows {
+                let metadata = row["_source"]["metadata"].as_str().unwrap_or_default();
+                indexes.push(serde_json::from_str::<IndexMetadata>(metadata).map_err(failed)?);
+                last = row["_id"].as_i64().ok_or_else(|| failed(row))?;
+            }
+            if rows.len() < MAX_RESULTS {
+                break;
+            }
         }
         indexes.sort_by(|a, b| a.name.cmp(&b.name));
         Ok(indexes)

@@ -184,6 +184,7 @@ mod tests {
                 name: "shop".into(),
                 definition: serde_json::from_value(definition).unwrap(),
                 embedding: spec(),
+                created_at: 1,
             }])
         }
         async fn create(&self, _: &IndexMetadata) -> hazelrod_core::Result<()> {

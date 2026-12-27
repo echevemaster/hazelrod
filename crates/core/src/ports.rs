@@ -24,6 +24,7 @@ pub trait Reranker: Send + Sync {
 pub trait SearchIndex: Send + Sync {
     /// Every index known to this engine.
     async fn list(&self) -> Result<Vec<IndexMetadata>>;
+    /// Keeps the documents of an index that already exists.
     async fn create(&self, index: &IndexMetadata) -> Result<()>;
     /// Deletes the index and its documents.
     async fn delete(&self, index: &IndexMetadata) -> Result<()>;

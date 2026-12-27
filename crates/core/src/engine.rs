@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use tokio::sync::{Mutex, RwLock};
+use tokio::sync::RwLock;
 
 use crate::document::{FieldValues, PreparedDocument, embed_text, extract, prepare};
 use crate::fusion::rrf;
@@ -43,6 +43,11 @@ impl Default for Options {
     }
 }
 
+fn now() -> u64 {
+    let elapsed = SystemTime::now().duration_since(UNIX_EPOCH);
+    elapsed.map_or(0, |time| u64::try_from(time.as_micros()).unwrap_or(0))
+}
+
 /// Use cases of Hazelrod. Index definitions are cached, so only one process
 /// may create or delete indexes.
 pub struct Engine {
@@ -53,8 +58,9 @@ pub struct Engine {
     /// Never locked while waiting for a backend, so that one slow lookup
     /// cannot stop requests to other indexes.
     known: RwLock<HashMap<String, Arc<IndexMetadata>>>,
-    /// Held while an index is created, deleted or looked up for `known`.
-    changes: Mutex<()>,
+    /// Written while an index is created or deleted. Read while one is looked up
+    /// for `known`, or while documents are stored in it.
+    changes: RwLock<()>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -78,7 +84,7 @@ impl Engine {
             reranker,
             options,
             known: RwLock::default(),
-            changes: Mutex::default(),
+            changes: RwLock::default(),
         }
     }
 
@@ -96,24 +102,27 @@ impl Engine {
     pub async fn create_index(&self, name: &str, definition: Definition) -> Result<bool> {
         validate_name("index", name)?;
         definition.validate()?;
-        let _changes = self.changes.lock().await;
-        let wanted = IndexMetadata {
+        let _changes = self.changes.write().await;
+        let mut wanted = IndexMetadata {
             name: name.into(),
             definition,
             embedding: self.embedder.spec().await?,
+            created_at: now(),
         };
         let existing = self.find(name).await?;
         let created = existing.is_none();
-        match existing {
-            Some(existing) if existing != wanted => {
+        if let Some(existing) = existing {
+            wanted.created_at = existing.created_at;
+            if existing != wanted {
                 return Err(Error::Conflict(format!(
                     "index `{name}` already exists with a different definition or embedding \
                      model: delete it and index the documents again"
                 )));
             }
-            Some(_) => {}
-            None => self.index.create(&wanted).await?,
         }
+        // Also for an existing index: a deletion that was interrupted leaves it
+        // without a place to store documents.
+        self.index.create(&wanted).await?;
         self.known
             .write()
             .await
@@ -122,7 +131,7 @@ impl Engine {
     }
 
     pub async fn delete_index(&self, name: &str) -> Result<()> {
-        let _changes = self.changes.lock().await;
+        let _changes = self.changes.write().await;
         let existing = self
             .find(name)
             .await?
@@ -155,6 +164,7 @@ impl Engine {
             return Ok(0);
         }
 
+        self.ensure_same_model(&index).await?;
         let texts: Vec<String> = prepared.iter().map(|d| d.embed_text.clone()).collect();
         let vectors = self.embedder.embed_passages(&texts).await?;
         if vectors.len() != prepared.len() {
@@ -164,12 +174,8 @@ impl Engine {
             ));
         }
         self.ensure_same_model(&index).await?;
-        // Embedding takes long enough for the index to be replaced meanwhile.
-        if self.metadata(name).await? != index {
-            return Err(Error::Conflict(format!(
-                "index `{name}` was recreated while these documents were processed: send them again"
-            )));
-        }
+        let _changes = self.changes.read().await;
+        self.ensure_not_replaced(&index).await?;
         let batch: Vec<_> = prepared.into_iter().zip(vectors).collect();
         self.index.upsert(&index, &batch).await?;
         Ok(batch.len())
@@ -184,6 +190,7 @@ impl Engine {
             .index
             .keyword_search(&index, query, &request.filters, limit);
         let vector = async {
+            self.ensure_same_model(&index).await?;
             let vector = self.embedder.embed_query(query).await?;
             self.ensure_same_model(&index).await?;
             Ok(vector)
@@ -268,11 +275,7 @@ impl Engine {
         if let Some(index) = self.known.read().await.get(name) {
             return Ok(Arc::clone(index));
         }
-        let _changes = self.changes.lock().await;
-        // Another request may have found it while this one waited.
-        if let Some(index) = self.known.read().await.get(name) {
-            return Ok(Arc::clone(index));
-        }
+        let _changes = self.changes.read().await;
         let index = self
             .find(name)
             .await?
@@ -285,8 +288,25 @@ impl Engine {
         Ok(index)
     }
 
-    /// The embedder can be restarted with another model at any time, so this
-    /// runs after each embedding and before its vectors are used.
+    /// Reads the stored definition again, because another process, such as an
+    /// import or the server, may have replaced the index.
+    async fn ensure_not_replaced(&self, index: &IndexMetadata) -> Result<()> {
+        let name = &index.name;
+        let current = self.find(name).await?;
+        if current.as_ref() == Some(index) {
+            return Ok(());
+        }
+        self.known.write().await.remove(name);
+        if current.is_none() {
+            return Err(Error::IndexNotFound(name.clone()));
+        }
+        Err(Error::Conflict(format!(
+            "index `{name}` was recreated while these documents were processed: send them again"
+        )))
+    }
+
+    /// The embedder can be restarted with another model at any time and does not
+    /// say which one made each vector, so this runs before and after embedding.
     async fn ensure_same_model(&self, index: &IndexMetadata) -> Result<()> {
         let current = self.embedder.spec().await?;
         if index.embedding == current {

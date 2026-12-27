@@ -45,6 +45,7 @@ async fn large_writes_are_split_without_losing_or_reordering_documents() {
             query_prefix: String::new(),
             passage_prefix: String::new(),
         },
+        created_at: 1,
     };
     let filler = "x".repeat(200_000);
     let documents: Vec<_> = (0..100)

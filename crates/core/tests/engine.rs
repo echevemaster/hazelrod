@@ -48,6 +48,7 @@ impl Reranker for FakeReranker {
 
 #[derive(Default)]
 struct FakeIndex {
+    creations: Mutex<usize>,
     indexes: Mutex<Vec<IndexMetadata>>,
     documents: Mutex<Vec<(PreparedDocument, Vec<f32>)>>,
     searches: Mutex<Vec<&'static str>>,
@@ -72,7 +73,10 @@ impl SearchIndex for FakeIndex {
         Ok(self.indexes.lock().unwrap().clone())
     }
     async fn create(&self, index: &IndexMetadata) -> Result<()> {
-        self.indexes.lock().unwrap().push(index.clone());
+        *self.creations.lock().unwrap() += 1;
+        let mut indexes = self.indexes.lock().unwrap();
+        indexes.retain(|i| i.name != index.name);
+        indexes.push(index.clone());
         Ok(())
     }
     async fn delete(&self, index: &IndexMetadata) -> Result<()> {
@@ -260,6 +264,48 @@ async fn a_model_changed_while_running_is_detected() {
 
     *embedder.0.lock().unwrap() = "m1";
     assert_eq!(write(2).await.unwrap(), 1);
+}
+
+/// Embeds with `m2`, and has been restarted with `m1` by the time it answers.
+struct RestartedEmbedder(Mutex<&'static str>);
+
+#[async_trait]
+impl Embedder for RestartedEmbedder {
+    async fn spec(&self) -> Result<EmbeddingSpec> {
+        let model = *self.0.lock().unwrap();
+        FakeEmbedder(model).spec().await
+    }
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        *self.0.lock().unwrap() = "m1";
+        FakeEmbedder("any").embed_query(text).await
+    }
+    async fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        *self.0.lock().unwrap() = "m1";
+        FakeEmbedder("any").embed_passages(texts).await
+    }
+}
+
+#[tokio::test]
+async fn vectors_from_a_model_replaced_while_embedding_are_refused() {
+    let (index, _) = filled().await;
+    let engine = Engine::new(
+        Arc::<FakeIndex>::clone(&index),
+        Arc::new(RestartedEmbedder(Mutex::new("m2"))),
+        None,
+        Options::default(),
+    );
+    let documents = vec![product(4, "heater", &json!("acme"))];
+    let written = engine.index_documents("shop", documents).await;
+    assert!(matches!(written, Err(Error::Conflict(_))), "{written:?}");
+
+    let engine = Engine::new(
+        Arc::<FakeIndex>::clone(&index),
+        Arc::new(RestartedEmbedder(Mutex::new("m2"))),
+        None,
+        Options::default(),
+    );
+    let found = engine.search("shop", &SearchRequest::new("heater")).await;
+    assert!(matches!(found, Err(Error::Conflict(_))), "{found:?}");
 }
 
 #[tokio::test]
@@ -491,30 +537,153 @@ impl Embedder for SlowEmbedder {
 
 #[tokio::test]
 async fn documents_are_not_written_to_an_index_recreated_meanwhile() {
-    let index = Arc::new(FakeIndex::default());
-    let embedder = Arc::new(SlowEmbedder::default());
+    let mut changed = definition();
+    changed.fields[0].boost = 5;
+    for recreated in [changed, definition()] {
+        let index = Arc::new(FakeIndex::default());
+        let embedder = Arc::new(SlowEmbedder::default());
+        let engine = Engine::new(
+            Arc::<FakeIndex>::clone(&index),
+            Arc::<SlowEmbedder>::clone(&embedder),
+            None,
+            Options::default(),
+        );
+        engine.create_index("shop", definition()).await.unwrap();
+        let write = engine.index_documents("shop", vec![product(1, "heater", &json!("acme"))]);
+        let recreate = async {
+            embedder.started.notified().await;
+            engine.delete_index("shop").await.unwrap();
+            engine.create_index("shop", recreated).await.unwrap();
+            embedder.release.notify_one();
+        };
+        let (written, ()) = tokio::join!(write, recreate);
+        assert!(matches!(written, Err(Error::Conflict(_))), "{written:?}");
+        assert!(
+            index.documents.lock().unwrap().is_empty(),
+            "nothing is written"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_index_recreated_by_another_process_is_noticed() {
+    let (index, importer) = filled().await;
+    let server = engine_with(&index, "m1", Options::default());
+    let mut changed = definition();
+    changed.fields[0].path = Some("name".into());
+    server.delete_index("shop").await.unwrap();
+    server.create_index("shop", changed).await.unwrap();
+
+    let mut document = product(4, "old place", &json!("acme"));
+    document["name"] = json!("new place");
+    let stale = importer
+        .index_documents("shop", vec![document.clone()])
+        .await;
+    assert!(matches!(stale, Err(Error::Conflict(_))), "{stale:?}");
+    assert!(
+        index.documents.lock().unwrap().is_empty(),
+        "nothing is written with the old definition"
+    );
+
+    let again = importer.index_documents("shop", vec![document]).await;
+    assert_eq!(again.unwrap(), 1);
+    let documents = index.documents.lock().unwrap().clone();
+    assert_eq!(documents[0].0.values["title"], [json!("new place")]);
+}
+
+/// Waits inside `upsert` until released.
+#[derive(Default)]
+struct SlowIndex {
+    inner: FakeIndex,
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl SearchIndex for SlowIndex {
+    async fn list(&self) -> Result<Vec<IndexMetadata>> {
+        self.inner.list().await
+    }
+    async fn create(&self, index: &IndexMetadata) -> Result<()> {
+        self.inner.create(index).await
+    }
+    async fn delete(&self, index: &IndexMetadata) -> Result<()> {
+        self.inner.delete(index).await
+    }
+    async fn upsert(
+        &self,
+        index: &IndexMetadata,
+        batch: &[(PreparedDocument, Vec<f32>)],
+    ) -> Result<()> {
+        self.started.notify_one();
+        self.release.notified().await;
+        self.inner.upsert(index, batch).await
+    }
+    async fn keyword_search(
+        &self,
+        index: &IndexMetadata,
+        query: &str,
+        filters: &Filters,
+        limit: usize,
+    ) -> Result<Vec<Hit>> {
+        self.inner
+            .keyword_search(index, query, filters, limit)
+            .await
+    }
+    async fn vector_search(
+        &self,
+        index: &IndexMetadata,
+        vector: &[f32],
+        filters: &Filters,
+        limit: usize,
+    ) -> Result<Vec<Hit>> {
+        self.inner
+            .vector_search(index, vector, filters, limit)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn an_index_is_not_replaced_in_the_middle_of_a_write() {
+    let index = Arc::new(SlowIndex::default());
     let engine = Engine::new(
-        Arc::<FakeIndex>::clone(&index),
-        Arc::<SlowEmbedder>::clone(&embedder),
+        Arc::<SlowIndex>::clone(&index),
+        Arc::new(FakeEmbedder("m1")),
         None,
         Options::default(),
     );
     engine.create_index("shop", definition()).await.unwrap();
     let write = engine.index_documents("shop", vec![product(1, "heater", &json!("acme"))]);
-    let recreate = async {
-        embedder.started.notified().await;
-        let mut changed = definition();
-        changed.fields[0].boost = 5;
-        engine.delete_index("shop").await.unwrap();
-        engine.create_index("shop", changed).await.unwrap();
-        embedder.release.notify_one();
+    let replace = async {
+        index.started.notified().await;
+        let release = async {
+            tokio::task::yield_now().await;
+            index.release.notify_one();
+        };
+        let recreate = async {
+            engine.delete_index("shop").await.unwrap();
+            engine.create_index("shop", definition()).await.unwrap();
+        };
+        tokio::join!(recreate, release);
     };
-    let (written, ()) = tokio::join!(write, recreate);
-    assert!(matches!(written, Err(Error::Conflict(_))), "{written:?}");
+    let (written, ()) = tokio::join!(write, replace);
+    assert_eq!(written.unwrap(), 1);
     assert!(
-        index.documents.lock().unwrap().is_empty(),
-        "nothing is written"
+        index.inner.documents.lock().unwrap().is_empty(),
+        "the new index starts empty"
     );
+}
+
+#[tokio::test]
+async fn declaring_an_index_again_repairs_it_in_storage() {
+    let (index, engine) = filled().await;
+    let before = index.indexes.lock().unwrap().clone();
+    assert!(
+        !engine.create_index("shop", definition()).await.unwrap(),
+        "the index is not new"
+    );
+    assert_eq!(*index.creations.lock().unwrap(), 2);
+    assert_eq!(*index.indexes.lock().unwrap(), before);
 }
 
 /// Never answers `list` once told to hang.
@@ -586,7 +755,8 @@ async fn looking_up_an_unknown_index_does_not_block_the_known_ones() {
         biased;
         _ = engine.search("unknown", &request) => panic!("the lookup hangs"),
         known = tokio::time::timeout(wait, engine.search("shop", &request)) => {
-            assert!(known.is_ok(), "a cached index answers during the lookup");
+            let answer = known.expect("a cached index answers during the lookup");
+            assert!(answer.is_ok(), "{answer:?}");
         }
     }
 }

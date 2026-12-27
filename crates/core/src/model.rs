@@ -147,6 +147,10 @@ pub struct IndexMetadata {
     pub name: String,
     pub definition: Definition,
     pub embedding: EmbeddingSpec,
+    /// Microseconds since 1970. Tells an index from a later one with the same
+    /// name and definition. Zero in indexes older than this field.
+    #[serde(default)]
+    pub created_at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

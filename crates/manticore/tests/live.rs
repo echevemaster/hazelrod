@@ -1,5 +1,5 @@
-//! Needs Manticore: `docker compose up -d manticore`, then
-//! `cargo test -- --ignored`.
+//! Needs Manticore: follow "Development" in the README, then
+//! `cargo test -p hazelrod-manticore -- --ignored`.
 #![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
 
 use hazelrod_core::document::prepare;
@@ -38,6 +38,7 @@ fn metadata(name: &str) -> IndexMetadata {
             query_prefix: String::new(),
             passage_prefix: String::new(),
         },
+        created_at: 1,
     }
 }
 
@@ -92,6 +93,63 @@ async fn indexes_are_registered_and_removed_with_their_metadata() {
     );
 }
 
+async fn send(path: &str, body: String) -> String {
+    let url = std::env::var("HAZELROD_INDEX_URL");
+    let url = url.as_deref().unwrap_or("http://127.0.0.1:9308");
+    let request = reqwest::Client::new()
+        .post(format!("{url}{path}"))
+        .header("Content-Type", "application/x-ndjson")
+        .body(body);
+    request.send().await.unwrap().text().await.unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn an_index_whose_deletion_was_interrupted_can_be_used_again() {
+    let (engine, index) = filled("test_undeleted").await;
+    // What is left when the process stops before removing the registry entry.
+    let answer = send("/sql?mode=raw", "DROP TABLE hz_test_undeleted".into()).await;
+    assert!(answer.contains(r#""error":"""#), "{answer}");
+    assert!(
+        engine.list().await.unwrap().contains(&index),
+        "the index is still listed"
+    );
+
+    engine.create(&index).await.unwrap();
+    let source = json!({"sku": 9, "info": {"name": "Estufa"}});
+    let document = prepare(&index.definition, source).unwrap();
+    let batch = [(document, vec![1.0, 0.0, 0.0])];
+    engine.upsert(&index, &batch).await.unwrap();
+    let hits = engine
+        .keyword_search(&index, "estufa", &Filters::new(), 10)
+        .await;
+    assert_eq!(ids(&hits.unwrap()), ["9"]);
+    engine.delete(&index).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn more_indexes_than_one_answer_holds_are_listed() {
+    let (engine, index) = filled("test_many").await;
+    let other = serde_json::to_string(&metadata("test_many_more")).unwrap();
+    let mut rows = String::new();
+    for id in 1..=1500 {
+        let doc = json!({"metadata": other});
+        let row = json!({"replace": {"table": "hazelrod_indexes", "id": id, "doc": doc}});
+        rows.push_str(&row.to_string());
+        rows.push('\n');
+    }
+    send("/bulk", rows).await;
+    let listed = engine.list().await;
+    let clean = "DELETE FROM hazelrod_indexes WHERE id <= 1500";
+    send("/sql?mode=raw", clean.into()).await;
+    let listed = listed.unwrap();
+    let added = listed.iter().filter(|index| index.name == "test_many_more");
+    assert_eq!(added.count(), 1500);
+    assert!(listed.contains(&index), "the others are listed too");
+    engine.delete(&index).await.unwrap();
+}
+
 #[tokio::test]
 #[ignore = "needs a running Manticore"]
 async fn an_interrupted_creation_can_be_retried() {
@@ -117,7 +175,7 @@ async fn an_interrupted_creation_can_be_retried() {
 #[ignore = "needs a running Manticore"]
 async fn creating_a_registered_index_keeps_its_documents() {
     let (engine, index) = filled("test_registered").await;
-    assert!(engine.create(&index).await.is_err());
+    engine.create(&index).await.unwrap();
     let hits = engine
         .keyword_search(&index, "estufa", &Filters::new(), 10)
         .await

@@ -8,7 +8,8 @@ Without keys, the server only listens on localhost and only accepts requests
 addressed to `localhost` or a loopback address such as `127.0.0.1`; others fail
 with `403`. This stops web pages open on the same machine from reaching it.
 
-There are two keys, of at least 16 characters each:
+There are two keys, of at least 16 characters each and without accents or other
+special letters:
 
 - `HAZELROD_API_KEY` allows everything.
 - `HAZELROD_SEARCH_KEY`, optional, only allows searching. Other operations
@@ -99,7 +100,8 @@ categories or materials. Prices, stock and codes add no meaning: use filters.
 At least one `text` field and one field with `embed` are required. Anything
 else in your documents is stored and returned, but not searched.
 
-Declaring the same index again changes nothing. To change the definition or the
+Declaring the same index again keeps its documents. If a deletion failed
+halfway, it makes the index usable again, without documents. To change the definition or the
 embedding model, delete the index and send the documents again.
 
 ## Sending documents
@@ -116,6 +118,9 @@ few hundred.
 If a service fails during a large write (`502`), some documents may already be
 stored. Send the whole request again: documents with the same id are replaced.
 
+If the index is deleted and declared again during a write, the write fails with
+`409` and nothing is stored: send it again.
+
 Two writes are processed at once and the others wait. One that waits for more
 than a minute fails with `503`: send it again later. An upload that takes more
 than 30 seconds fails with `408`.
@@ -125,6 +130,10 @@ For large files, with one document per line, use the import command:
 ```bash
 docker compose run --rm -v "$PWD:/data:ro" hazelrod import shop /data/products.jsonl
 ```
+
+Do not delete and declare the index again while the command runs: it notices
+before each batch, but a batch that is already being stored could end up in the
+new index.
 
 ## Searching
 
