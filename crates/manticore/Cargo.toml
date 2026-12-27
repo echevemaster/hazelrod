@@ -18,4 +18,5 @@ serde_json.workspace = true
 sha2 = "0.11.3"
 
 [dev-dependencies]
-tokio = { workspace = true, features = ["macros", "rt-multi-thread"] }
+axum = "0.8.9"
+tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread"] }

@@ -22,6 +22,10 @@ pub const MAX_RESULTS: usize = 1000;
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
+/// Size at which a bulk write is sent. Vectors take several times more room as
+/// JSON, so one body for a whole request could exhaust the memory.
+const BULK_BYTES: usize = 8 * 1024 * 1024;
+
 #[derive(Debug)]
 pub struct ManticoreIndex {
     http: Client,
@@ -182,6 +186,22 @@ impl ManticoreIndex {
             .await
     }
 
+    async fn bulk(&self, body: String) -> Result<()> {
+        if body.is_empty() {
+            return Ok(());
+        }
+        let request = self
+            .http
+            .post(format!("{}/bulk", self.url))
+            .header("Content-Type", "application/x-ndjson")
+            .body(body);
+        let response = self.send(request).await?;
+        if response["errors"] == json!(true) {
+            return Err(failed(&response["items"]));
+        }
+        Ok(())
+    }
+
     async fn post(&self, path: &str, body: &Value) -> Result<Value> {
         self.send(self.http.post(format!("{}{path}", self.url)).json(body))
             .await
@@ -265,17 +285,11 @@ impl SearchIndex for ManticoreIndex {
                 "doc": row(index, document, vector)
             }});
             let _ = writeln!(body, "{action}");
+            if body.len() >= BULK_BYTES {
+                self.bulk(std::mem::take(&mut body)).await?;
+            }
         }
-        let request = self
-            .http
-            .post(format!("{}/bulk", self.url))
-            .header("Content-Type", "application/x-ndjson")
-            .body(body);
-        let response = self.send(request).await?;
-        if response["errors"] == json!(true) {
-            return Err(failed(&response["items"]));
-        }
-        Ok(())
+        self.bulk(body).await
     }
 
     async fn keyword_search(
