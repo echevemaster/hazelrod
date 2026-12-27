@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
@@ -60,9 +60,9 @@ pub struct Engine {
     /// Never locked while waiting for a backend, so that one slow lookup
     /// cannot stop requests to other indexes.
     known: RwLock<HashMap<String, Arc<IndexMetadata>>>,
-    /// Written while an index is created or deleted. Read while one is looked up
-    /// for `known`, or while documents are stored in it.
-    changes: RwLock<()>,
+    /// One lock for each index name in use, so that a slow request only delays
+    /// others to the same index. See [`Engine::lock`].
+    locks: Mutex<HashMap<String, Weak<RwLock<()>>>>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -86,8 +86,22 @@ impl Engine {
             reranker,
             options,
             known: RwLock::default(),
-            changes: RwLock::default(),
+            locks: Mutex::default(),
         }
+    }
+
+    /// Lock to write while the index is created or deleted, and to read while it
+    /// is looked up for `known` or documents are stored in it.
+    fn lock(&self, name: &str) -> Arc<RwLock<()>> {
+        let mut locks = self.locks.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(lock) = locks.get(name).and_then(Weak::upgrade) {
+            return lock;
+        }
+        // Forgets the names that nobody is using.
+        locks.retain(|_, lock| lock.strong_count() > 0);
+        let lock = Arc::default();
+        locks.insert(name.into(), Arc::downgrade(&lock));
+        lock
     }
 
     /// Whether searches may ask for reranking.
@@ -104,11 +118,13 @@ impl Engine {
     pub async fn create_index(&self, name: &str, definition: Definition) -> Result<bool> {
         validate_name("index", name)?;
         definition.validate()?;
-        let _changes = self.changes.write().await;
+        let embedding = self.embedder.spec().await?;
+        let lock = self.lock(name);
+        let _changing = lock.write().await;
         let mut wanted = IndexMetadata {
             name: name.into(),
             definition,
-            embedding: self.embedder.spec().await?,
+            embedding,
             created_at: now(),
         };
         let existing = self.find(name).await?;
@@ -133,7 +149,8 @@ impl Engine {
     }
 
     pub async fn delete_index(&self, name: &str) -> Result<()> {
-        let _changes = self.changes.write().await;
+        let lock = self.lock(name);
+        let _changing = lock.write().await;
         let existing = self
             .find(name)
             .await?
@@ -158,20 +175,22 @@ impl Engine {
                 )),
                 Ok(document) => {
                     size += memory(document.values.values().flatten());
-                    if size > MAX_VALUES_BYTES {
-                        return Err(Error::Invalid(format!(
-                            "the declared fields of these documents take more than {} MB: send \
-                             smaller batches",
-                            MAX_VALUES_BYTES / 1024 / 1024
-                        )));
+                    // Beyond the limit, the rest is only checked for problems.
+                    if size <= MAX_VALUES_BYTES {
+                        prepared.push(document);
                     }
-                    prepared.push(document);
                 }
                 Err(problem) => problems.push(format!("document {position}: {problem}")),
             }
         }
         if !problems.is_empty() {
             return Err(Error::InvalidDocuments(problems));
+        }
+        if size > MAX_VALUES_BYTES {
+            return Err(Error::Invalid(format!(
+                "the declared fields of these documents take more than {} MB: send smaller batches",
+                MAX_VALUES_BYTES / 1024 / 1024
+            )));
         }
         if prepared.is_empty() {
             return Ok(0);
@@ -191,7 +210,8 @@ impl Engine {
             ));
         }
         self.ensure_same_model(&index).await?;
-        let _changes = self.changes.read().await;
+        let lock = self.lock(name);
+        let _storing = lock.read().await;
         self.ensure_not_replaced(&index).await?;
         let batch: Vec<_> = prepared.into_iter().zip(vectors).collect();
         self.index.upsert(&index, &batch).await?;
@@ -292,7 +312,12 @@ impl Engine {
         if let Some(index) = self.known.read().await.get(name) {
             return Ok(Arc::clone(index));
         }
-        let _changes = self.changes.read().await;
+        let lock = self.lock(name);
+        let _looking = lock.read().await;
+        // It may have been created while this request waited.
+        if let Some(index) = self.known.read().await.get(name) {
+            return Ok(Arc::clone(index));
+        }
         let index = self
             .find(name)
             .await?

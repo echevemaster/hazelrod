@@ -675,6 +675,37 @@ async fn an_index_is_not_replaced_in_the_middle_of_a_write() {
 }
 
 #[tokio::test]
+async fn a_slow_write_does_not_stop_changes_to_other_indexes() {
+    let index = Arc::new(SlowIndex::default());
+    let engine = Engine::new(
+        Arc::<SlowIndex>::clone(&index),
+        Arc::new(FakeEmbedder("m1")),
+        None,
+        Options::default(),
+    );
+    engine.create_index("shop", definition()).await.unwrap();
+    let write = engine.index_documents("shop", vec![product(1, "heater", &json!("acme"))]);
+    let others = async {
+        index.started.notified().await;
+        let create = async {
+            tokio::task::yield_now().await;
+            let wait = std::time::Duration::from_millis(500);
+            let created = tokio::time::timeout(wait, engine.create_index("other", definition()));
+            let created = created.await;
+            index.release.notify_one();
+            created
+        };
+        // Waits for the write, and must not make the other index wait too.
+        tokio::join!(engine.delete_index("shop"), create)
+    };
+    let (written, (deleted, created)) = tokio::join!(write, others);
+    let created = created.expect("the other index does not wait for the write");
+    assert!(created.unwrap(), "the other index is new");
+    assert_eq!(written.unwrap(), 1);
+    deleted.unwrap();
+}
+
+#[tokio::test]
 async fn declaring_an_index_again_repairs_it_in_storage() {
     let (index, engine) = filled().await;
     let before = index.indexes.lock().unwrap().clone();
@@ -915,6 +946,14 @@ async fn fields_that_repeat_the_same_text_are_limited_together() {
     assert!(
         index.documents.lock().unwrap().is_empty(),
         "nothing is written"
+    );
+    // Problems in the documents are still listed.
+    let mut with_problem = documents(200 * 1024);
+    with_problem.push(json!({"id": 99}));
+    let listed = engine.index_documents("shop", with_problem).await;
+    assert!(
+        matches!(&listed, Err(Error::InvalidDocuments(p)) if p[0].starts_with("document 12:")),
+        "{listed:?}"
     );
     let accepted = engine.index_documents("shop", documents(1024)).await;
     assert_eq!(accepted.unwrap(), 12);
