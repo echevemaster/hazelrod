@@ -5,8 +5,9 @@
 !.env.example
 .DS_Store
 
-# Local agent tools
+# Local agent tools and task notes
 /.atl/
+/odd/
 /.codegraph/
 
 # Python scripts
