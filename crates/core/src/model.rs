@@ -228,6 +228,8 @@ pub struct SearchResponse {
     /// Candidates found, not every match in the index.
     pub candidates: usize,
     pub reranked: bool,
+    /// A model server failed or was too slow, so its step was skipped.
+    pub partial: bool,
     pub hits: Vec<Hit>,
     /// Counted over the candidates.
     pub facets: BTreeMap<String, Vec<FacetValue>>,

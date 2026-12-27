@@ -224,6 +224,15 @@ async fn errors_are_json_and_do_not_leak_internals() {
 
     let query = json!({"query": "x"}).to_string();
     let (status, answer) = call("POST", "/indexes/shop/search", &query).await;
+    assert_eq!(
+        status,
+        StatusCode::OK,
+        "hybrid search does without the embedder"
+    );
+    assert_eq!(answer["partial"], true);
+
+    let query = json!({"query": "x", "mode": "semantic"}).to_string();
+    let (status, answer) = call("POST", "/indexes/shop/search", &query).await;
     assert_eq!(status, StatusCode::BAD_GATEWAY);
     assert_eq!(
         answer,

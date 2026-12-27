@@ -126,6 +126,18 @@ docker compose run --rm -v "$PWD:/data:ro" hazelrod import shop /data/products.j
 documents match. Facets are counted over those candidates, and `from + size`
 cannot go beyond them (100 for each search by default).
 
+If a model server fails, or takes longer than `HAZELROD_MODEL_WAIT` (5 seconds
+by default), the search goes on without it and the response says
+`"partial": true`:
+
+- Without the embedder, `hybrid` returns keyword results only. `semantic` has
+  nothing to fall back on and fails with `502`.
+- Without the reranker, results keep their merged order and `reranked` is
+  `false`.
+
+An embedder that answers with a different model than the one used to build the
+index is always an error (`409`).
+
 ## Settings
 
 Run `hazelrod --help` and `hazelrod serve --help`. Every setting is also an

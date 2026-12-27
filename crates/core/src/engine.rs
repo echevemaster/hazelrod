@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::Value;
 use tokio::sync::{Mutex, RwLock};
@@ -21,6 +22,8 @@ pub struct Options {
     /// How many of the merged results are reranked.
     pub rerank_top: usize,
     pub rerank_by_default: bool,
+    /// How long a search waits for each model before going on without it.
+    pub model_wait: Duration,
 }
 
 impl Default for Options {
@@ -30,6 +33,7 @@ impl Default for Options {
             rrf_k: 60.0,
             rerank_top: 30,
             rerank_by_default: false,
+            model_wait: Duration::from_secs(5),
         }
     }
 }
@@ -174,30 +178,44 @@ impl Engine {
         let keyword = self
             .index
             .keyword_search(&index, query, &request.filters, limit);
-        let semantic = async {
+        let vector = async {
             let vector = self.embedder.embed_query(query).await?;
             self.ensure_same_model(&index).await?;
+            Ok(vector)
+        };
+        let semantic = async |vector: Vec<f32>| {
             self.index
                 .vector_search(&index, &vector, &request.filters, limit)
                 .await
         };
+        let mut partial = false;
         let mut hits = match request.mode {
             Mode::Keyword => keyword.await?,
-            Mode::Semantic => semantic.await?,
+            Mode::Semantic => semantic(vector.await?).await?,
             Mode::Hybrid => {
+                let semantic = async {
+                    match self.unless_down("embedder", vector).await? {
+                        Some(vector) => semantic(vector).await.map(Some),
+                        None => Ok(None),
+                    }
+                };
                 let (keyword, semantic) = tokio::try_join!(keyword, semantic)?;
-                rrf(vec![keyword, semantic], self.options.rrf_k)
+                partial = semantic.is_none();
+                let rankings = std::iter::once(keyword).chain(semantic).collect();
+                rrf(rankings, self.options.rrf_k)
             }
         };
 
-        let reranker = self.reranker_for(request)?;
-        if let Some(reranker) = reranker {
-            self.rerank(reranker, &index.definition, query, &mut hits)
-                .await?;
+        let mut reranked = false;
+        if let Some(reranker) = self.reranker_for(request)? {
+            let rerank = self.rerank(reranker, &index.definition, query, &mut hits);
+            reranked = self.unless_down("reranker", rerank).await?.is_some();
+            partial |= !reranked;
         }
         Ok(SearchResponse {
             candidates: hits.len(),
-            reranked: reranker.is_some(),
+            reranked,
+            partial,
             facets: facets(&index.definition, &hits),
             hits: hits
                 .into_iter()
@@ -205,6 +223,28 @@ impl Engine {
                 .take(request.size)
                 .collect(),
         })
+    }
+
+    /// Runs a step that a search can do without. `None` means that the model
+    /// server failed or was too slow. Other errors, such as a different model,
+    /// would not go away by themselves and are returned.
+    async fn unless_down<T>(
+        &self,
+        server: &'static str,
+        step: impl Future<Output = Result<T>>,
+    ) -> Result<Option<T>> {
+        match tokio::time::timeout(self.options.model_wait, step).await {
+            Ok(Err(Error::Backend { service, message })) => {
+                tracing::warn!(service, message, "searching without the {server}");
+                Ok(None)
+            }
+            Ok(result) => result.map(Some),
+            Err(_) => {
+                let waited = self.options.model_wait;
+                tracing::warn!(?waited, "too slow, searching without the {server}");
+                Ok(None)
+            }
+        }
     }
 
     async fn find(&self, name: &str) -> Result<Option<IndexMetadata>> {

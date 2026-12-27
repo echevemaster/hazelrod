@@ -52,6 +52,10 @@ pub(crate) async fn run(engine: &Engine, index: &str, path: &Path, k: usize) -> 
             let start = Instant::now();
             let response = engine.search(index, &request).await?;
             times.push(start.elapsed());
+            ensure!(
+                !response.partial,
+                "a model server failed or was too slow, so the results would be misleading"
+            );
             let ids: Vec<String> = response.hits.into_iter().map(|hit| hit.id).collect();
             gain += ndcg(&ids, &judged.relevant, k);
             found += recall(&ids, &judged.relevant, k);

@@ -447,8 +447,9 @@ async fn incomplete_model_answers_are_errors() {
         rerank: Some(true),
         ..SearchRequest::new("heater")
     };
-    let search = engine.search("shop", &request).await;
-    assert!(matches!(search, Err(Error::Backend { .. })), "{search:?}");
+    let response = engine.search("shop", &request).await.unwrap();
+    assert!(response.partial && !response.reranked, "{response:?}");
+    assert_eq!(response.hits.len(), 3);
 }
 
 #[tokio::test]
@@ -588,5 +589,102 @@ async fn looking_up_an_unknown_index_does_not_block_the_known_ones() {
         known = tokio::time::timeout(wait, engine.search("shop", &request)) => {
             assert!(known.is_ok(), "a cached index answers during the lookup");
         }
+    }
+}
+
+/// A model server that is down, or that never answers.
+struct BrokenModels {
+    hangs: bool,
+}
+
+impl BrokenModels {
+    async fn fail<T>(&self) -> Result<T> {
+        if self.hangs {
+            std::future::pending::<()>().await;
+        }
+        Err(Error::backend("models", "connection refused"))
+    }
+}
+
+#[async_trait]
+impl Embedder for BrokenModels {
+    async fn spec(&self) -> Result<EmbeddingSpec> {
+        self.fail().await
+    }
+    async fn embed_query(&self, _: &str) -> Result<Vec<f32>> {
+        self.fail().await
+    }
+    async fn embed_passages(&self, _: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.fail().await
+    }
+}
+
+#[async_trait]
+impl Reranker for BrokenModels {
+    async fn rerank(&self, _: &str, _: &[String]) -> Result<Vec<f64>> {
+        self.fail().await
+    }
+}
+
+fn impatient() -> Options {
+    Options {
+        model_wait: std::time::Duration::from_millis(50),
+        ..Options::default()
+    }
+}
+
+#[tokio::test]
+async fn hybrid_search_goes_on_by_keywords_without_the_embedder() {
+    for hangs in [false, true] {
+        let (index, _) = filled().await;
+        let engine = Engine::new(
+            Arc::<FakeIndex>::clone(&index),
+            Arc::new(BrokenModels { hangs }),
+            None,
+            impatient(),
+        );
+        index.searches.lock().unwrap().clear();
+        let request = SearchRequest::new("heater");
+        let search = engine.search("shop", &request);
+        let limit = std::time::Duration::from_secs(5);
+        let response = tokio::time::timeout(limit, search).await.unwrap().unwrap();
+        assert!(response.partial, "the caller is told");
+        assert_eq!(response.hits.len(), 3);
+        assert_eq!(*index.searches.lock().unwrap(), ["keyword"]);
+    }
+}
+
+#[tokio::test]
+async fn semantic_search_without_the_embedder_is_an_error() {
+    let (index, _) = filled().await;
+    let models = Arc::new(BrokenModels { hangs: false });
+    let engine = Engine::new(index, models, None, impatient());
+    let request = SearchRequest {
+        mode: Mode::Semantic,
+        ..SearchRequest::new("heater")
+    };
+    let search = engine.search("shop", &request).await;
+    assert!(matches!(search, Err(Error::Backend { .. })), "{search:?}");
+}
+
+#[tokio::test]
+async fn results_keep_their_merged_order_without_the_reranker() {
+    for hangs in [false, true] {
+        let (index, working) = filled().await;
+        let plain = SearchRequest::new("heater");
+        let merged = working.search("shop", &plain).await.unwrap();
+        assert!(!merged.partial);
+        let reranker: Arc<dyn Reranker> = Arc::new(BrokenModels { hangs });
+        let embedder = Arc::new(FakeEmbedder("m1"));
+        let engine = Engine::new(index, embedder, Some(reranker), impatient());
+        let request = SearchRequest {
+            rerank: Some(true),
+            ..SearchRequest::new("heater")
+        };
+        let limit = std::time::Duration::from_secs(5);
+        let search = tokio::time::timeout(limit, engine.search("shop", &request));
+        let response = search.await.unwrap().unwrap();
+        assert!(response.partial && !response.reranked, "{response:?}");
+        assert_eq!(response.hits, merged.hits);
     }
 }

@@ -3,6 +3,7 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::{Context as _, Result, ensure};
 use clap::{Args, Parser, Subcommand};
@@ -58,6 +59,10 @@ struct Settings {
     /// Rerank unless a search says otherwise
     #[arg(long, env = "HAZELROD_RERANK_BY_DEFAULT")]
     rerank_by_default: bool,
+    /// Seconds a search waits for each model before going on without it
+    #[arg(long, env = "HAZELROD_MODEL_WAIT", default_value_t = 5,
+          value_parser = clap::value_parser!(u64).range(1..))]
+    model_wait: u64,
 }
 
 #[derive(Debug, Subcommand)]
@@ -127,6 +132,7 @@ impl Settings {
                 candidates: self.candidates,
                 rerank_top: self.rerank_top,
                 rerank_by_default: self.rerank_by_default,
+                model_wait: Duration::from_secs(self.model_wait),
                 ..Options::default()
             },
         ))
