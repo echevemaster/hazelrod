@@ -221,12 +221,22 @@ impl SearchIndex for ManticoreIndex {
             "CREATE TABLE IF NOT EXISTS {REGISTRY} (metadata text stored)"
         ))
         .await?;
+        // A table without a registry entry is left over from a creation that
+        // was interrupted, and nothing else could remove it.
+        let id = row_id(&index.name);
+        let entry = json!({"table": REGISTRY, "query": {"equals": {"id": id}}, "limit": 1});
+        let found = self.post("/search", &entry).await?;
+        let hits = found["hits"]["hits"].as_array();
+        if hits.ok_or_else(|| failed(&found))?.is_empty() {
+            self.sql(&format!("DROP TABLE IF EXISTS {}", table(index)))
+                .await?;
+        }
         self.sql(&create_table(index)).await?;
         // Registered last: an index is only visible once it is complete.
         let metadata = serde_json::to_string(index).map_err(failed)?;
         let body = json!({
             "table": REGISTRY,
-            "id": row_id(&index.name),
+            "id": id,
             "doc": {"metadata": metadata}
         });
         self.post("/replace", &body).await.map(|_| ())

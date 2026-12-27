@@ -94,6 +94,40 @@ async fn indexes_are_registered_and_removed_with_their_metadata() {
 
 #[tokio::test]
 #[ignore = "needs a running Manticore"]
+async fn an_interrupted_creation_can_be_retried() {
+    let (engine, index) = (connect(), metadata("test_interrupted"));
+    engine.delete(&index).await.ok();
+    // What is left when the process stops before registering the index.
+    let url = std::env::var("HAZELROD_INDEX_URL");
+    let url = url.as_deref().unwrap_or("http://127.0.0.1:9308");
+    let leftover = reqwest::Client::new()
+        .post(format!("{url}/sql?mode=raw"))
+        .body("CREATE TABLE hz_test_interrupted (old text)")
+        .send();
+    let answer = leftover.await.unwrap().text().await.unwrap();
+    assert!(answer.contains(r#""error":"""#), "{answer}");
+
+    engine.create(&index).await.unwrap();
+    assert!(engine.list().await.unwrap().contains(&index));
+    let (engine, index) = filled("test_interrupted").await;
+    engine.delete(&index).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn creating_a_registered_index_keeps_its_documents() {
+    let (engine, index) = filled("test_registered").await;
+    assert!(engine.create(&index).await.is_err());
+    let hits = engine
+        .keyword_search(&index, "estufa", &Filters::new(), 10)
+        .await
+        .unwrap();
+    assert!(!hits.is_empty(), "the documents are still there");
+    engine.delete(&index).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
 async fn keyword_search_stems_ranks_and_returns_the_original_document() {
     let (engine, index) = filled("test_keyword").await;
     let search = async |query: &str| {
