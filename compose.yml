@@ -28,6 +28,8 @@ services:
       # Set to http://reranker:80 when running the `rerank` profile
       HAZELROD_RERANKER_URL: ${HAZELROD_RERANKER_URL:-}
       HAZELROD_API_KEY: ${HAZELROD_API_KEY:?choose a long random key}
+      # Optional key that can only search
+      HAZELROD_SEARCH_KEY: ${HAZELROD_SEARCH_KEY:-}
     ports: ["127.0.0.1:7700:7700"]
     depends_on: [manticore, embedder]
 

@@ -13,7 +13,7 @@ use hazelrod_manticore::{MAX_RESULTS, ManticoreIndex};
 use hazelrod_tei::{Prefixes, TeiEmbedder, TeiReranker};
 use tokio::net::TcpListener;
 
-use crate::api::{ApiKey, router};
+use crate::api::{ApiKey, Keys, router};
 use crate::{evaluate, import};
 
 #[derive(Debug, Parser)]
@@ -75,6 +75,9 @@ enum Command {
         /// listening on localhost
         #[arg(long, env = "HAZELROD_API_KEY", hide_env_values = true)]
         api_key: Option<String>,
+        /// Key that can only search, for applications that must not write
+        #[arg(long, env = "HAZELROD_SEARCH_KEY", hide_env_values = true)]
+        search_key: Option<String>,
     },
     /// Index a file with one JSON document per line
     Import {
@@ -103,6 +106,28 @@ const MIN_KEY_LENGTH: usize = 16;
 /// Compose files pass unset variables as empty text.
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|text| !text.trim().is_empty())
+}
+
+fn keys(admin: Option<String>, search: Option<String>) -> Result<Option<Keys>> {
+    for key in admin.iter().chain(&search) {
+        ensure!(
+            key.chars().count() >= MIN_KEY_LENGTH,
+            "API keys must have at least {MIN_KEY_LENGTH} characters, for example the output of \
+             `openssl rand -hex 32`"
+        );
+    }
+    ensure!(
+        admin.is_some() || search.is_none(),
+        "HAZELROD_SEARCH_KEY needs HAZELROD_API_KEY too: without it, anyone could write"
+    );
+    ensure!(
+        search.is_none() || admin != search,
+        "HAZELROD_SEARCH_KEY and HAZELROD_API_KEY must be different"
+    );
+    Ok(admin.map(|admin| Keys {
+        admin: ApiKey::new(&admin),
+        search: search.map(|search| ApiKey::new(&search)),
+    }))
 }
 
 impl Settings {
@@ -146,24 +171,21 @@ impl Cli {
     pub async fn run(self) -> Result<()> {
         let engine = self.settings.engine()?;
         match self.command {
-            Command::Serve { listen, api_key } => {
-                let key = non_empty(api_key);
+            Command::Serve {
+                listen,
+                api_key,
+                search_key,
+            } => {
+                let keys = keys(non_empty(api_key), non_empty(search_key))?;
                 ensure!(
-                    key.as_ref()
-                        .is_none_or(|key| key.chars().count() >= MIN_KEY_LENGTH),
-                    "the API key must have at least {MIN_KEY_LENGTH} characters, for example the \
-                     output of `openssl rand -hex 32`"
-                );
-                let key = key.map(|key| ApiKey::new(&key));
-                ensure!(
-                    key.is_some() || listen.ip().is_loopback(),
+                    keys.is_some() || listen.ip().is_loopback(),
                     "set HAZELROD_API_KEY to listen on {listen}: anyone could write to the indexes"
                 );
                 let listener = TcpListener::bind(listen)
                     .await
                     .with_context(|| format!("listening on {listen}"))?;
                 tracing::info!(%listen, "ready");
-                let app = router(Arc::new(engine), key);
+                let app = router(Arc::new(engine), keys);
                 let app = app.into_make_service_with_connect_info::<SocketAddr>();
                 axum::serve(listener, app)
                     .with_graceful_shutdown(shutdown())

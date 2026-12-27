@@ -6,7 +6,7 @@ use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode};
-use hazelrod::api::{ApiKey, router};
+use hazelrod::api::{ApiKey, Keys, router};
 use hazelrod_core::document::PreparedDocument;
 use hazelrod_core::engine::{Engine, Options};
 use hazelrod_core::model::{EmbeddingSpec, Filters, Hit, IndexMetadata};
@@ -94,13 +94,20 @@ impl SearchIndex for StubIndex {
 }
 
 fn app(key: Option<&str>) -> Router {
+    app_with(key.map(|key| Keys {
+        admin: ApiKey::new(key),
+        search: None,
+    }))
+}
+
+fn app_with(keys: Option<Keys>) -> Router {
     let engine = Engine::new(
         Arc::new(StubIndex::default()),
         Arc::new(StubEmbedder),
         None,
         Options::default(),
     );
-    router(Arc::new(engine), key.map(ApiKey::new))
+    router(Arc::new(engine), keys)
 }
 
 async fn send(
@@ -372,7 +379,7 @@ async fn changes_and_rejected_keys_are_logged_without_the_key() {
     let expected = [
         ("INFO", "index created", "audited"),
         ("INFO", "documents indexed", "audited"),
-        ("WARN", "wrong API key", "/indexes/audited"),
+        ("WARN", "insufficient API key", "/indexes/audited"),
         ("INFO", "index deleted", "audited"),
     ];
     assert_eq!(lines.len(), expected.len(), "{log}");
@@ -438,5 +445,44 @@ async fn a_write_that_waits_too_long_is_told_to_come_back() {
             assert!(response.headers().contains_key("Retry-After"));
         }
         () = tokio::time::sleep(std::time::Duration::from_secs(600)) => panic!("no answer"),
+    }
+}
+
+#[tokio::test]
+async fn the_search_key_can_only_search() {
+    let app = app_with(Some(Keys {
+        admin: ApiKey::new("admin"),
+        search: Some(ApiKey::new("search")),
+    }));
+    let index = "/indexes/shop";
+    let one = json!({"sku": 1, "info": {"name": "Estufa"}}).to_string();
+    let query = json!({"query": "estufa", "mode": "keyword"}).to_string();
+    let changed = definition().replace("info.name", "name");
+    let requests = [
+        ("PUT", index, definition()),
+        ("POST", "/indexes/shop/documents", one),
+        ("GET", "/indexes", String::new()),
+        ("DELETE", index, String::new()),
+        ("PUT", "/indexes/other", changed),
+    ];
+    // The administrator prepares the index, except for the last two requests.
+    for (method, path, body) in &requests[..3] {
+        let (status, answer) = send(&app, method, path, Some("admin"), body).await;
+        assert!(status.is_success(), "{method} {path}: {answer}");
+    }
+    for (method, path, body) in &requests {
+        let (status, answer) = send(&app, method, path, Some("search"), body).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{method} {path}");
+        assert!(answer["error"].is_string(), "{answer}");
+    }
+    let search = "/indexes/shop/search";
+    for key in ["search", "admin"] {
+        let (status, found) = send(&app, "POST", search, Some(key), &query).await;
+        assert_eq!(status, StatusCode::OK, "{key}");
+        assert_eq!(found["hits"][0]["id"], "1", "nothing was deleted");
+    }
+    for key in [None, Some("wrong")] {
+        let (status, _) = send(&app, "POST", search, key, &query).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 }

@@ -64,6 +64,7 @@ See [docs/api.md](docs/api.md) for every option and
 
 Only the API is published, on localhost. Put a reverse proxy with TLS in front,
 and keep the API key on your server: whoever has it can also write and delete.
+For applications that only search, set `HAZELROD_SEARCH_KEY` and use that key.
 
 ## Development
 

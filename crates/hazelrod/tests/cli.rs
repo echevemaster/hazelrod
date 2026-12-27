@@ -1,10 +1,16 @@
 use std::process::Command;
 
 fn serve_with_key(key: &str) -> String {
+    serve(&[("HAZELROD_API_KEY", key)])
+}
+
+fn serve(settings: &[(&str, &str)]) -> String {
     let output = Command::new(env!("CARGO_BIN_EXE_hazelrod"))
         // An address that cannot be used, so that the server never stays up.
         .args(["serve", "--listen", "192.0.2.1:1"])
-        .env("HAZELROD_API_KEY", key)
+        .env_remove("HAZELROD_API_KEY")
+        .env_remove("HAZELROD_SEARCH_KEY")
+        .envs(settings.iter().copied())
         .output()
         .expect("the program runs");
     assert!(!output.status.success(), "it must not start");
@@ -20,4 +26,21 @@ fn a_short_api_key_is_refused() {
     }
     let message = serve_with_key("long-key-16-char");
     assert!(message.contains("listening on"), "{message}");
+}
+
+#[test]
+fn a_search_key_must_be_long_different_and_come_with_the_main_key() {
+    let main = ("HAZELROD_API_KEY", "main-key-16-char");
+    let search = |key| ("HAZELROD_SEARCH_KEY", key);
+    for (settings, expected) in [
+        (vec![main, search("short")], "at least 16 characters"),
+        (vec![main, search(main.1)], "must be different"),
+        (vec![search("search-key-16-ch")], "HAZELROD_API_KEY"),
+        // Compose passes unset variables as empty text.
+        (vec![main, search("")], "listening on"),
+        (vec![main, search("search-key-16-ch")], "listening on"),
+    ] {
+        let message = serve(&settings);
+        assert!(message.contains(expected), "{settings:?}: {message}");
+    }
 }

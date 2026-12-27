@@ -2,10 +2,19 @@
 
 Send the key as `Authorization: Bearer <key>`. Errors are JSON:
 `{"error": "...", "details": ["..."]}`, with `details` only for invalid
-documents. The key needs at least 16 characters.
+documents.
+
+There are two keys, of at least 16 characters each:
+
+- `HAZELROD_API_KEY` allows everything.
+- `HAZELROD_SEARCH_KEY`, optional, only allows searching. Anything else fails
+  with `403`. Give this one to applications that only search.
+
+Searches return whole documents, including the fields you did not declare. Do
+not index data that whoever has the search key should not see.
 
 The log records index creations and deletions, writes, and requests with a wrong
-key (one every 10 seconds at most, with a count of the others), never the key
+or insufficient key (one every 10 seconds at most, with a count of the others), never the key
 itself.
 
 Searches and index definitions can take up to 64 KB.

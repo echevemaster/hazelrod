@@ -55,6 +55,14 @@ impl ApiKey {
     }
 }
 
+#[derive(Debug, Clone)]
+pub struct Keys {
+    /// Allows everything.
+    pub admin: ApiKey,
+    /// Only allows searching.
+    pub search: Option<ApiKey>,
+}
+
 #[derive(Default)]
 struct Rejections {
     logged: Option<Instant>,
@@ -63,12 +71,13 @@ struct Rejections {
 }
 
 struct Access {
-    key: Option<ApiKey>,
+    /// Everyone has full access without keys.
+    keys: Option<Keys>,
     rejections: Mutex<Rejections>,
 }
 
 impl Access {
-    fn log_rejection(&self, request: &Request) {
+    fn log_rejection(&self, request: &Request, status: StatusCode) {
         let mut rejections = self
             .rejections
             .lock()
@@ -82,11 +91,12 @@ impl Access {
         let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
         let path: String = request.uri().path().chars().take(MAX_LOGGED_PATH).collect();
         tracing::warn!(
+            status = status.as_u16(),
             method = %request.method(),
             path,
             peer = peer.map(|peer| peer.0.to_string()),
             unlogged = rejections.unlogged,
-            "missing or wrong API key"
+            "missing, wrong or insufficient API key"
         );
         *rejections = Rejections {
             logged: Some(Instant::now()),
@@ -135,46 +145,89 @@ impl IntoResponse for ApiError {
 type ApiResult<T> = Result<T, ApiError>;
 type Body<T> = Result<Json<T>, JsonRejection>;
 
-pub fn router(engine: Arc<Engine>, key: Option<ApiKey>) -> Router {
+pub fn router(engine: Arc<Engine>, keys: Option<Keys>) -> Router {
     let access = Arc::new(Access {
-        key,
+        keys,
         rejections: Mutex::default(),
     });
     let writes = Arc::new(Semaphore::new(MAX_WRITES));
     let index_documents = post(index_documents)
         .layer(DefaultBodyLimit::max(MAX_DOCUMENTS_BYTES))
         .layer(from_fn_with_state(writes, take_turns));
+    // Everything needs the main key unless it is added to `searches`.
+    let searches = Router::new()
+        .route("/indexes/{name}/search", post(search))
+        .layer(from_fn_with_state(Arc::clone(&access), allow_searching));
     Router::new()
         .route("/indexes", get(list_indexes))
         .route("/indexes/{name}", put(create_index).delete(delete_index))
         .route("/indexes/{name}/documents", index_documents)
-        .route("/indexes/{name}/search", post(search))
-        .layer(from_fn_with_state(access, authorize))
+        .layer(from_fn_with_state(access, allow_everything))
+        .merge(searches)
         .route("/health", get(async || Json(json!({"status": "ok"}))))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(engine)
 }
 
-async fn authorize(State(access): State<Arc<Access>>, request: Request, next: Next) -> Response {
-    let sent = request
-        .headers()
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .map(ApiKey::new);
-    let allowed = access
-        .key
-        .as_ref()
-        .is_none_or(|key| sent.is_some_and(|sent| sent.0 == key.0));
-    if allowed {
-        return next.run(request).await;
+/// What the key sent with a request allows.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Permission {
+    Everything,
+    Searching,
+}
+
+impl Access {
+    fn permission(&self, request: &Request) -> Option<Permission> {
+        let Some(keys) = &self.keys else {
+            return Some(Permission::Everything);
+        };
+        let sent = request
+            .headers()
+            .get(header::AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            .and_then(|value| value.strip_prefix("Bearer "))
+            .map(ApiKey::new)?;
+        if sent.0 == keys.admin.0 {
+            return Some(Permission::Everything);
+        }
+        let search = keys.search.as_ref()?;
+        (sent.0 == search.0).then_some(Permission::Searching)
     }
-    access.log_rejection(&request);
-    ApiError(
-        StatusCode::UNAUTHORIZED,
-        json!({"error": "send the API key as `Authorization: Bearer <key>`"}),
-    )
-    .into_response()
+
+    fn reject(&self, request: &Request, permission: Option<Permission>) -> Response {
+        let (status, error) = if permission.is_some() {
+            (StatusCode::FORBIDDEN, "this key can only search")
+        } else {
+            (
+                StatusCode::UNAUTHORIZED,
+                "send the API key as `Authorization: Bearer <key>`",
+            )
+        };
+        self.log_rejection(request, status);
+        ApiError(status, json!({"error": error})).into_response()
+    }
+}
+
+async fn allow_everything(
+    State(access): State<Arc<Access>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match access.permission(&request) {
+        Some(Permission::Everything) => next.run(request).await,
+        other => access.reject(&request, other),
+    }
+}
+
+async fn allow_searching(
+    State(access): State<Arc<Access>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    match access.permission(&request) {
+        Some(_) => next.run(request).await,
+        None => access.reject(&request, None),
+    }
 }
 
 async fn take_turns(
