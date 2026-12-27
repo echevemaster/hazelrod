@@ -5,7 +5,7 @@ use std::time::Duration;
 use serde_json::Value;
 use tokio::sync::{Mutex, RwLock};
 
-use crate::document::{PreparedDocument, embed_text, extract, prepare};
+use crate::document::{FieldValues, PreparedDocument, embed_text, extract, prepare};
 use crate::fusion::rrf;
 use crate::model::{
     Definition, FacetValue, FieldKind, Filter, Hit, IndexMetadata, Mode, SearchRequest,
@@ -16,6 +16,8 @@ use crate::{Error, Result};
 
 /// Models ignore what goes beyond a few hundred words.
 const MAX_QUERY_CHARS: usize = 1000;
+/// Different values counted for each facet; later ones are left out.
+const MAX_FACET_VALUES: usize = 10_000;
 
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -323,7 +325,7 @@ impl Engine {
         let texts: Vec<String> = head
             .iter()
             .map(|hit| {
-                let values = extract(definition, &hit.document).unwrap_or_default();
+                let values = found_values(definition, hit);
                 embed_text(definition, &values)
             })
             .collect();
@@ -398,6 +400,14 @@ impl Engine {
     }
 }
 
+/// Values of one result. Its document is parsed only for as long as this takes.
+fn found_values(definition: &Definition, hit: &Hit) -> FieldValues {
+    serde_json::from_str(hit.document.get())
+        .ok()
+        .and_then(|document| extract(definition, &document).ok())
+        .unwrap_or_default()
+}
+
 fn facets(definition: &Definition, hits: &[Hit]) -> BTreeMap<String, Vec<FacetValue>> {
     let mut counts: BTreeMap<String, BTreeMap<String, FacetValue>> = definition
         .fields
@@ -406,12 +416,15 @@ fn facets(definition: &Definition, hits: &[Hit]) -> BTreeMap<String, Vec<FacetVa
         .map(|field| (field.name.clone(), BTreeMap::new()))
         .collect();
     for hit in hits {
-        let values = extract(definition, &hit.document).unwrap_or_default();
+        let values = found_values(definition, hit);
         for (name, facet) in &mut counts {
             // A value repeated inside one document counts once.
             let mut seen = HashSet::new();
             for value in values.get(name).into_iter().flatten() {
                 let key = value.to_string();
+                if facet.len() >= MAX_FACET_VALUES && !facet.contains_key(&key) {
+                    continue;
+                }
                 if seen.insert(key.clone()) {
                     let value = value.clone();
                     let entry = facet.entry(key).or_insert(FacetValue { value, count: 0 });

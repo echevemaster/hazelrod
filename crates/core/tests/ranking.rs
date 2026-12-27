@@ -7,7 +7,7 @@ fn hits(ids: &[&str]) -> Vec<Hit> {
         .map(|id| Hit {
             id: id.to_string(),
             score: 99.0,
-            document: serde_json::Value::Null,
+            document: serde_json::value::RawValue::NULL.to_owned(),
         })
         .collect()
 }

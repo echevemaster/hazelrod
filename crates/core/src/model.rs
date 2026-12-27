@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use serde_json::value::RawValue;
 
 use crate::{Error, Result};
 
@@ -208,13 +209,14 @@ impl SearchRequest {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct Hit {
     pub id: String,
     /// Only comparable within one response.
     pub score: f64,
-    /// The document exactly as it was sent.
-    pub document: Value,
+    /// The document exactly as it was sent. Kept as text, because parsed JSON
+    /// can take 80 times more memory.
+    pub document: Box<RawValue>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -223,7 +225,7 @@ pub struct FacetValue {
     pub count: usize,
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, Serialize)]
 pub struct SearchResponse {
     /// Candidates found, not every match in the index.
     pub candidates: usize,

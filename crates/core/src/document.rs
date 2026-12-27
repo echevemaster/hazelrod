@@ -4,9 +4,9 @@ use serde_json::Value;
 
 use crate::model::{Definition, Field, FieldKind};
 
-/// Limit for the `parsed_size` of a document. A search holds every candidate in
+/// Limit for the length of a document as JSON. A search holds every candidate in
 /// memory, up to 200 documents by default.
-const MAX_DOCUMENT_BYTES: usize = 512 * 1024;
+const MAX_DOCUMENT_BYTES: usize = 256 * 1024;
 
 /// Values found for each declared field. Fields without values are absent.
 pub type FieldValues = BTreeMap<String, Vec<Value>>;
@@ -88,29 +88,6 @@ pub fn embed_text(definition: &Definition, values: &FieldValues) -> String {
     parts.join("\n")
 }
 
-/// Estimates the memory that JSON takes once parsed, which can be 80 times its
-/// length: every object reserves room for several entries.
-pub fn parsed_size(json: &str) -> usize {
-    const OBJECT: usize = 700;
-    const ENTRY: usize = 150;
-    const VALUE: usize = 64;
-    let mut size = json.len();
-    let (mut in_text, mut escaped) = (false, false);
-    for byte in json.bytes() {
-        match byte {
-            _ if escaped => escaped = false,
-            b'\\' => escaped = true,
-            b'"' => in_text = !in_text,
-            _ if in_text => {}
-            b'{' => size += OBJECT,
-            b':' => size += ENTRY,
-            b',' | b'[' => size += VALUE,
-            _ => {}
-        }
-    }
-    size
-}
-
 pub fn prepare(definition: &Definition, source: Value) -> Result<PreparedDocument, String> {
     if !source.is_object() {
         return Err("a document must be a JSON object".into());
@@ -126,10 +103,12 @@ pub fn prepare(definition: &Definition, source: Value) -> Result<PreparedDocumen
         }
     };
     let in_document = |message: String| format!("id `{id}`: {message}");
-    if parsed_size(&source.to_string()) > MAX_DOCUMENT_BYTES {
-        let limit = MAX_DOCUMENT_BYTES / 1024;
+    let size = source.to_string().len();
+    if size > MAX_DOCUMENT_BYTES {
         return Err(in_document(format!(
-            "too large, more than {limit} KB or too many values"
+            "takes {} KB and the limit is {} KB",
+            size.div_ceil(1024),
+            MAX_DOCUMENT_BYTES / 1024
         )));
     }
     let values = extract(definition, &source).map_err(in_document)?;

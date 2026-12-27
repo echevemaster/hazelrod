@@ -13,6 +13,7 @@ use hazelrod_core::model::{FieldKind, Filter, Filters, Hit, IndexMetadata, Langu
 use hazelrod_core::ports::SearchIndex;
 use hazelrod_core::{Error, Result};
 use reqwest::Client;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -129,21 +130,26 @@ fn row(index: &IndexMetadata, document: &PreparedDocument, vector: &[f32]) -> Va
     Value::Object(row)
 }
 
-fn parse_hits(response: &Value, score: impl Fn(&Value) -> Option<f64>) -> Result<Vec<Hit>> {
-    let hits = response["hits"]["hits"]
-        .as_array()
-        .ok_or_else(|| failed("answered without hits"))?;
-    let parse = |hit: &Value| {
+/// Takes the documents out of the response instead of copying them.
+fn parse_hits(mut response: Value, score: impl Fn(&Value) -> Option<f64>) -> Result<Vec<Hit>> {
+    let hits = response.pointer_mut("/hits/hits").map(Value::take);
+    let Some(Value::Array(hits)) = hits else {
+        return Err(failed("answered without hits"));
+    };
+    let parse = |mut hit: Value| {
         let id = hit["_source"]["hz_id"].as_str()?.to_owned();
-        let document = serde_json::from_str(hit["_source"]["hz_document"].as_str()?).ok()?;
-        let score = score(hit)?;
+        let score = score(&hit)?;
+        let Value::String(document) = hit["_source"]["hz_document"].take() else {
+            return None;
+        };
+        let document = RawValue::from_string(document).ok()?;
         Some(Hit {
             id,
             score,
             document,
         })
     };
-    hits.iter()
+    hits.into_iter()
         .map(|hit| parse(hit).ok_or_else(|| failed("answered with an unreadable hit")))
         .collect()
 }
@@ -308,7 +314,7 @@ impl SearchIndex for ManticoreIndex {
         let ranker = format!("expr('10000*bm25f(1.2,0.75,{{{}}})')", weights.join(","));
         let body = json!({"query": {"bool": {"must": must}}, "options": {"ranker": ranker}});
         let response = self.search(body, index, limit).await?;
-        parse_hits(&response, |hit| hit["_score"].as_f64())
+        parse_hits(response, |hit| hit["_score"].as_f64())
     }
 
     async fn vector_search(
@@ -324,6 +330,6 @@ impl SearchIndex for ManticoreIndex {
             knn["filter"] = json!({"bool": {"must": must}});
         }
         let response = self.search(json!({"knn": knn}), index, limit).await?;
-        parse_hits(&response, |hit| Some(1.0 - hit["_knn_dist"].as_f64()?))
+        parse_hits(response, |hit| Some(1.0 - hit["_knn_dist"].as_f64()?))
     }
 }

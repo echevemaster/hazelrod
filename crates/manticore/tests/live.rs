@@ -138,7 +138,8 @@ async fn keyword_search_stems_ranks_and_returns_the_original_document() {
     };
     let hits = search("ESTUFAS electricas").await;
     assert_eq!(ids(&hits), ["a/1", "3"], "the boosted title goes first");
-    assert_eq!(hits[0].document["variants"][1]["price"], 99);
+    let found: serde_json::Value = serde_json::from_str(hits[0].document.get()).unwrap();
+    assert_eq!(found["variants"][1]["price"], 99);
     assert_eq!(ids(&search("auriculares wh-1000xm5").await), ["2", "3"]);
     // Query syntax must be treated as plain text.
     assert_eq!(ids(&search("sony | ( \" @title ~ ' \\ /").await), ["2"]);

@@ -7,6 +7,7 @@ use hazelrod_core::engine::{Engine, Options};
 use hazelrod_core::model::*;
 use hazelrod_core::ports::*;
 use hazelrod_core::{Error, Result};
+use serde_json::value::to_raw_value;
 use serde_json::{Value, json};
 
 fn length(text: &str) -> f32 {
@@ -59,7 +60,7 @@ impl FakeIndex {
         let hit = |(d, _): &(PreparedDocument, Vec<f32>)| Hit {
             id: d.id.clone(),
             score: 1.0,
-            document: d.source.clone(),
+            document: to_raw_value(&d.source).unwrap(),
         };
         documents.iter().take(limit).map(hit).collect()
     }
@@ -308,10 +309,8 @@ async fn facets_count_all_candidates_while_hits_are_paged() {
     let response = engine.search("shop", &request).await.unwrap();
     assert_eq!(response.candidates, 3);
     assert_eq!(response.hits.len(), 1);
-    assert_eq!(
-        response.hits[0].document["info"]["title"],
-        "electric heater"
-    );
+    let document: Value = serde_json::from_str(response.hits[0].document.get()).unwrap();
+    assert_eq!(document["info"]["title"], "electric heater");
     assert_eq!(
         json!(response.facets),
         json!({"brand": [
@@ -689,49 +688,54 @@ async fn results_keep_their_merged_order_without_the_reranker() {
         let search = tokio::time::timeout(limit, engine.search("shop", &request));
         let response = search.await.unwrap().unwrap();
         assert!(response.partial && !response.reranked, "{response:?}");
-        assert_eq!(response.hits, merged.hits);
+        assert_eq!(json!(response.hits), json!(merged.hits));
     }
 }
 
 #[tokio::test]
-async fn documents_that_would_make_searches_too_heavy_are_rejected() {
+async fn documents_are_limited_by_their_length_not_by_their_shape() {
     let (index, engine) = filled().await;
     let with = |id: u32, extra: Value| {
         let mut document = product(id, "Mesa", &json!("Nordika"));
         document["extra"] = extra;
         document
     };
-    let detailed = with(4, json!("x".repeat(400 * 1024)));
-    engine
-        .index_documents("shop", vec![detailed])
-        .await
-        .unwrap();
+    let long = with(4, json!("x".repeat(200 * 1024)));
+    // Like a product with hundreds of variants.
+    let detailed = with(5, json!(vec![json!({"a": 1, "b": null}); 10_000]));
+    let accepted = engine.index_documents("shop", vec![long, detailed]).await;
+    assert_eq!(accepted.unwrap(), 2);
 
-    let long = with(5, json!("x".repeat(600 * 1024)));
-    // Short as text, but each object takes far more memory once parsed.
-    let nested = with(6, json!(vec![json!({}); 1000]));
-    let error = engine
-        .index_documents(
-            "shop",
-            vec![long, nested, product(7, "Silla", &json!("Brisal"))],
-        )
-        .await
-        .unwrap_err();
+    let longer = with(6, json!("x".repeat(256 * 1024)));
+    let documents = vec![product(7, "Silla", &json!("Brisal")), longer];
+    let error = engine.index_documents("shop", documents).await.unwrap_err();
     let Error::InvalidDocuments(problems) = error else {
         panic!("{error}");
     };
-    assert_eq!(problems.len(), 2, "{problems:?}");
-    assert!(
-        problems[0].contains("document 0: id `5`: too large"),
-        "{problems:?}"
-    );
-    assert!(
-        problems[1].contains("document 1: id `6`: too large"),
-        "{problems:?}"
+    assert_eq!(
+        problems,
+        ["document 1: id `6`: takes 257 KB and the limit is 256 KB"]
     );
     assert_eq!(
         index.documents.lock().unwrap().len(),
-        4,
+        5,
         "nothing else was written"
     );
+}
+
+#[tokio::test]
+async fn facets_stop_adding_values_but_keep_counting_known_ones() {
+    let (_, engine) = filled().await;
+    let crowded = |id: u32| {
+        let own = (0..6000).map(|n| format!("brand-{id}-{n}"));
+        let brands: Vec<String> = std::iter::once("acme".to_owned()).chain(own).collect();
+        product(id, "Mesa", &json!(brands))
+    };
+    let documents = vec![crowded(4), crowded(5), crowded(6)];
+    engine.index_documents("shop", documents).await.unwrap();
+    let request = SearchRequest::new("mesa");
+    let response = engine.search("shop", &request).await.unwrap();
+    let brands = &response.facets["brand"];
+    assert_eq!(brands.len(), 10_000);
+    assert_eq!(json!(brands[0]), json!({"value": "acme", "count": 5}));
 }

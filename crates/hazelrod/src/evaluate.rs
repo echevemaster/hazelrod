@@ -122,6 +122,7 @@ mod tests {
     use hazelrod_core::engine::Options;
     use hazelrod_core::model::{EmbeddingSpec, Filters, Hit, IndexMetadata};
     use hazelrod_core::ports::{Embedder, Reranker, SearchIndex};
+    use serde_json::value::to_raw_value;
     use serde_json::{Value, json};
 
     use super::*;
@@ -168,7 +169,7 @@ mod tests {
             .map(|id| Hit {
                 id: id.into(),
                 score: 1.0,
-                document: serde_json::from_value(json!({"id": id, "title": id})).unwrap(),
+                document: to_raw_value(&json!({"id": id, "title": id})).unwrap(),
             })
             .into()
     }

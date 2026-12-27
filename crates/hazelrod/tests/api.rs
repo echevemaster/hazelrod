@@ -12,6 +12,7 @@ use hazelrod_core::engine::{Engine, Options};
 use hazelrod_core::model::{EmbeddingSpec, Filters, Hit, IndexMetadata};
 use hazelrod_core::ports::{Embedder, SearchIndex};
 use hazelrod_core::{Error, Result};
+use serde_json::value::to_raw_value;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
@@ -78,7 +79,7 @@ impl SearchIndex for StubIndex {
         let hit = |document: &PreparedDocument| Hit {
             id: document.id.clone(),
             score: 1.0,
-            document: document.source.clone(),
+            document: to_raw_value(&document.source).unwrap(),
         };
         Ok(self.documents.lock().unwrap().iter().map(hit).collect())
     }
@@ -308,13 +309,15 @@ async fn requests_that_would_exhaust_the_memory_are_rejected() {
     }
 
     // Punctuation inside texts takes no extra memory.
-    let text = r#"a,b:{c}[d]\"e\\"#.repeat(20_000);
+    let text = r#"a,b:{c}[d]\"e\\"#.repeat(5_000);
     let detailed = |sku: usize| {
         let attributes: Vec<Value> = (0..30).map(|n| json!({"name": n, "value": "x"})).collect();
         json!({"sku": sku, "info": {"name": "Mesa"}, "attributes": attributes})
     };
     let mut catalog: Vec<Value> = (1..=1000).map(detailed).collect();
-    catalog[0]["info"]["description"] = text.into();
+    for product in &mut catalog[..4] {
+        product["info"]["description"] = text.as_str().into();
+    }
     let (status, answer) = call(documents, &json!(catalog).to_string()).await;
     assert_eq!((status, answer), (StatusCode::OK, json!({"indexed": 1000})));
 
@@ -539,4 +542,20 @@ async fn with_a_key_any_name_is_served() {
     let app = app(Some("secret"));
     let (status, _) = send_to(&app, "shop.example", Some("secret"), "/indexes").await;
     assert_eq!(status, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn every_name_in_a_request_must_be_local_without_a_key() {
+    for (uri, hosts) in [
+        ("http://evil.example/indexes", vec!["localhost"]),
+        ("/indexes", vec!["localhost", "evil.example"]),
+    ] {
+        let mut request = Request::builder().uri(uri);
+        for host in hosts {
+            request = request.header("Host", host);
+        }
+        let request = request.body(Body::empty()).unwrap();
+        let response = app(None).oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::FORBIDDEN, "{uri}");
+    }
 }

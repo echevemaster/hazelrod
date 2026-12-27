@@ -107,8 +107,9 @@ embedding model, delete the index and send the documents again.
 The body is one document or a list of up to 1000, and at most 16 MB. Requests
 with more, or with an excessive number of values, fail with `413`. If any document is invalid,
 none is written, and the response lists each problem. Each document can take up
-to 512 KB, counting the memory that its values need, because a search holds many
-of them at once. The request returns once
+to 256 KB as JSON, because a search holds many of them at once. A search over
+documents of that size needs about 100 MB: if yours are close to it, lower
+`HAZELROD_CANDIDATES` or give Hazelrod more memory. The request returns once
 the documents can be searched; embedding is the slow part, so send batches of a
 few hundred.
 
@@ -151,7 +152,8 @@ docker compose run --rm -v "$PWD:/data:ro" hazelrod import shop /data/products.j
   writes the result of each query, to compare two runs.
 
 `candidates` in the response is how many results were considered, not how many
-documents match. Facets are counted over those candidates, and `from + size`
+documents match. Facets are counted over those candidates, with up to
+10,000 different values each, and `from + size`
 cannot go beyond them (100 for each search by default).
 
 If a model server fails, or takes longer than `HAZELROD_MODEL_WAIT` (5 seconds
