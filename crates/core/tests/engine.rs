@@ -656,15 +656,19 @@ async fn hybrid_search_goes_on_by_keywords_without_the_embedder() {
 
 #[tokio::test]
 async fn semantic_search_without_the_embedder_is_an_error() {
-    let (index, _) = filled().await;
-    let models = Arc::new(BrokenModels { hangs: false });
-    let engine = Engine::new(index, models, None, impatient());
-    let request = SearchRequest {
-        mode: Mode::Semantic,
-        ..SearchRequest::new("heater")
-    };
-    let search = engine.search("shop", &request).await;
-    assert!(matches!(search, Err(Error::Backend { .. })), "{search:?}");
+    for hangs in [false, true] {
+        let (index, _) = filled().await;
+        let models = Arc::new(BrokenModels { hangs });
+        let engine = Engine::new(index, models, None, impatient());
+        let request = SearchRequest {
+            mode: Mode::Semantic,
+            ..SearchRequest::new("heater")
+        };
+        let limit = std::time::Duration::from_secs(5);
+        let search = tokio::time::timeout(limit, engine.search("shop", &request));
+        let search = search.await.expect("the wait is limited");
+        assert!(matches!(search, Err(Error::Backend { .. })), "{search:?}");
+    }
 }
 
 #[tokio::test]

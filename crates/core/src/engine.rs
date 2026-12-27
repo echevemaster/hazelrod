@@ -191,7 +191,7 @@ impl Engine {
         let mut partial = false;
         let mut hits = match request.mode {
             Mode::Keyword => keyword.await?,
-            Mode::Semantic => semantic(vector.await?).await?,
+            Mode::Semantic => semantic(self.in_time("embedder", vector).await?).await?,
             Mode::Hybrid => {
                 let semantic = async {
                     match self.unless_down("embedder", vector).await? {
@@ -225,6 +225,18 @@ impl Engine {
         })
     }
 
+    /// Limits how long a search waits for a model server.
+    async fn in_time<T>(
+        &self,
+        server: &'static str,
+        step: impl Future<Output = Result<T>>,
+    ) -> Result<T> {
+        let wait = self.options.model_wait;
+        tokio::time::timeout(wait, step)
+            .await
+            .unwrap_or_else(|_| Err(Error::backend(server, format!("no answer in {wait:?}"))))
+    }
+
     /// Runs a step that a search can do without. `None` means that the model
     /// server failed or was too slow. Other errors, such as a different model,
     /// would not go away by themselves and are returned.
@@ -233,17 +245,12 @@ impl Engine {
         server: &'static str,
         step: impl Future<Output = Result<T>>,
     ) -> Result<Option<T>> {
-        match tokio::time::timeout(self.options.model_wait, step).await {
-            Ok(Err(Error::Backend { service, message })) => {
+        match self.in_time(server, step).await {
+            Err(Error::Backend { service, message }) => {
                 tracing::warn!(service, message, "searching without the {server}");
                 Ok(None)
             }
-            Ok(result) => result.map(Some),
-            Err(_) => {
-                let waited = self.options.model_wait;
-                tracing::warn!(?waited, "too slow, searching without the {server}");
-                Ok(None)
-            }
+            result => result.map(Some),
         }
     }
 
