@@ -97,6 +97,10 @@ enum Command {
         /// Results considered for each query
         #[arg(short, default_value_t = 10)]
         k: usize,
+        /// Also write the result of each query to this file, one JSON per
+        /// line, to compare two runs
+        #[arg(long)]
+        details: Option<PathBuf>,
     },
 }
 
@@ -217,7 +221,12 @@ impl Cli {
             Command::Import { index, file, batch } => {
                 import::run(&engine, &index, &file, batch).await
             }
-            Command::Eval { index, file, k } => evaluate::run(&engine, &index, &file, k).await,
+            Command::Eval {
+                index,
+                file,
+                k,
+                details,
+            } => evaluate::run(&engine, &index, &file, k, details.as_deref()).await,
         }
     }
 }

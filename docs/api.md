@@ -141,7 +141,8 @@ docker compose run --rm -v "$PWD:/data:ro" hazelrod import shop /data/products.j
   Filters on different fields must all match. A document with several values
   matches when any of them does.
 - `rerank`: needs a reranker. It is slower and does not always improve results:
-  measure it with `hazelrod eval` first.
+  measure it with `hazelrod eval` first. Its `--details <file>` option also
+  writes the result of each query, to compare two runs.
 
 `candidates` in the response is how many results were considered, not how many
 documents match. Facets are counted over those candidates, and `from + size`
