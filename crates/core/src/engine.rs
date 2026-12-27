@@ -5,7 +5,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde_json::Value;
 use tokio::sync::RwLock;
 
-use crate::document::{FieldValues, PreparedDocument, embed_text, extract, prepare};
+use crate::document::{
+    FieldValues, MAX_VALUES_BYTES, PreparedDocument, embed_text, extract, memory, prepare,
+};
 use crate::fusion::rrf;
 use crate::model::{
     Definition, FacetValue, FieldKind, Filter, Hit, IndexMetadata, Mode, SearchRequest,
@@ -147,13 +149,24 @@ impl Engine {
         let mut prepared: Vec<PreparedDocument> = Vec::with_capacity(documents.len());
         let mut problems = Vec::new();
         let mut ids = HashSet::new();
+        let mut size = 0;
         for (position, source) in documents.into_iter().enumerate() {
             match prepare(&index.definition, source) {
                 Ok(document) if !ids.insert(document.id.clone()) => problems.push(format!(
                     "document {position}: id `{}` is repeated",
                     document.id
                 )),
-                Ok(document) => prepared.push(document),
+                Ok(document) => {
+                    size += memory(document.values.values().flatten());
+                    if size > MAX_VALUES_BYTES {
+                        return Err(Error::Invalid(format!(
+                            "the declared fields of these documents take more than {} MB: send \
+                             smaller batches",
+                            MAX_VALUES_BYTES / 1024 / 1024
+                        )));
+                    }
+                    prepared.push(document);
+                }
                 Err(problem) => problems.push(format!("document {position}: {problem}")),
             }
         }
@@ -165,7 +178,11 @@ impl Engine {
         }
 
         self.ensure_same_model(&index).await?;
-        let texts: Vec<String> = prepared.iter().map(|d| d.embed_text.clone()).collect();
+        // Moved instead of copied: only the embedder needs these texts.
+        let texts: Vec<String> = prepared
+            .iter_mut()
+            .map(|document| std::mem::take(&mut document.embed_text))
+            .collect();
         let vectors = self.embedder.embed_passages(&texts).await?;
         if vectors.len() != prepared.len() {
             return Err(Error::backend(

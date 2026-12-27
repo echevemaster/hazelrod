@@ -894,6 +894,33 @@ async fn documents_are_limited_by_their_length_not_by_their_shape() {
 }
 
 #[tokio::test]
+async fn fields_that_repeat_the_same_text_are_limited_together() {
+    let index = Arc::new(FakeIndex::default());
+    let engine = engine_with(&index, "m1", Options::default());
+    let fields: Vec<Value> = (0..16)
+        .map(|n| json!({"name": format!("f{n}"), "path": "text", "type": "text", "embed": true}))
+        .collect();
+    let repeated = serde_json::from_value(json!({"fields": fields})).unwrap();
+    engine.create_index("shop", repeated).await.unwrap();
+    let documents = |length: usize| -> Vec<Value> {
+        let text = "x".repeat(length);
+        (0..12).map(|id| json!({"id": id, "text": text})).collect()
+    };
+    // 12 documents of 200 KB, 16 times.
+    let refused = engine.index_documents("shop", documents(200 * 1024)).await;
+    assert!(
+        matches!(&refused, Err(Error::Invalid(m)) if m.contains("32 MB")),
+        "{refused:?}"
+    );
+    assert!(
+        index.documents.lock().unwrap().is_empty(),
+        "nothing is written"
+    );
+    let accepted = engine.index_documents("shop", documents(1024)).await;
+    assert_eq!(accepted.unwrap(), 12);
+}
+
+#[tokio::test]
 async fn facets_stop_adding_values_but_keep_counting_known_ones() {
     let (_, engine) = filled().await;
     let crowded = |id: u32| {

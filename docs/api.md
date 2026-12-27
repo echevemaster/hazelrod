@@ -101,13 +101,16 @@ At least one `text` field and one field with `embed` are required. Anything
 else in your documents is stored and returned, but not searched.
 
 Declaring the same index again keeps its documents. If a deletion failed
-halfway, it makes the index usable again, without documents. To change the definition or the
-embedding model, delete the index and send the documents again.
+halfway, it makes the index usable again, without documents. To change the
+definition or the embedding model, delete the index and send the documents
+again.
 
 ## Sending documents
 
 The body is one document or a list of up to 1000, and at most 16 MB. Requests
-with more, or with an excessive number of values, fail with `413`. If any document is invalid,
+with more, or with an excessive number of values, fail with `413`. The values of
+the declared fields can add up to 32 MB, counting a text once for each field
+that takes it. If any document is invalid,
 none is written, and the response lists each problem. Each document can take up
 to 256 KB as JSON, because a search holds many of them at once. A search over
 documents of that size can need 200 MB: if yours are close to it, lower
