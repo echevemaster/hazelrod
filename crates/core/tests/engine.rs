@@ -1,0 +1,324 @@
+#![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
+use std::sync::{Arc, Mutex};
+
+use async_trait::async_trait;
+use hazelrod_core::document::PreparedDocument;
+use hazelrod_core::engine::{Engine, Options};
+use hazelrod_core::model::*;
+use hazelrod_core::ports::*;
+use hazelrod_core::{Error, Result};
+use serde_json::{Value, json};
+
+fn length(text: &str) -> f32 {
+    f32::from(u16::try_from(text.len()).unwrap())
+}
+
+struct FakeEmbedder(&'static str);
+
+#[async_trait]
+impl Embedder for FakeEmbedder {
+    async fn spec(&self) -> Result<EmbeddingSpec> {
+        Ok(EmbeddingSpec {
+            model: self.0.into(),
+            revision: None,
+            dimension: 1,
+            pooling: None,
+            query_prefix: String::new(),
+            passage_prefix: String::new(),
+        })
+    }
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        Ok(vec![length(text)])
+    }
+    async fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        Ok(texts.iter().map(|t| vec![length(t)]).collect())
+    }
+}
+
+/// Scores by title length, so the longest title wins.
+struct FakeReranker;
+
+#[async_trait]
+impl Reranker for FakeReranker {
+    async fn rerank(&self, _: &str, texts: &[String]) -> Result<Vec<f64>> {
+        Ok(texts.iter().map(|t| f64::from(length(t))).collect())
+    }
+}
+
+#[derive(Default)]
+struct FakeIndex {
+    indexes: Mutex<Vec<IndexMetadata>>,
+    documents: Mutex<Vec<(PreparedDocument, Vec<f32>)>>,
+    searches: Mutex<Vec<&'static str>>,
+}
+
+impl FakeIndex {
+    fn hits(&self, limit: usize) -> Vec<Hit> {
+        let documents = self.documents.lock().unwrap();
+        let hit = |(d, _): &(PreparedDocument, Vec<f32>)| Hit {
+            id: d.id.clone(),
+            score: 1.0,
+            document: d.source.clone(),
+        };
+        documents.iter().take(limit).map(hit).collect()
+    }
+}
+
+#[async_trait]
+impl SearchIndex for FakeIndex {
+    async fn list(&self) -> Result<Vec<IndexMetadata>> {
+        Ok(self.indexes.lock().unwrap().clone())
+    }
+    async fn create(&self, index: &IndexMetadata) -> Result<()> {
+        self.indexes.lock().unwrap().push(index.clone());
+        Ok(())
+    }
+    async fn delete(&self, index: &IndexMetadata) -> Result<()> {
+        self.indexes.lock().unwrap().retain(|i| i != index);
+        self.documents.lock().unwrap().clear();
+        Ok(())
+    }
+    async fn upsert(
+        &self,
+        _: &IndexMetadata,
+        batch: &[(PreparedDocument, Vec<f32>)],
+    ) -> Result<()> {
+        self.documents.lock().unwrap().extend_from_slice(batch);
+        Ok(())
+    }
+    async fn keyword_search(
+        &self,
+        _: &IndexMetadata,
+        _: &str,
+        _: &Filters,
+        limit: usize,
+    ) -> Result<Vec<Hit>> {
+        self.searches.lock().unwrap().push("keyword");
+        Ok(self.hits(limit))
+    }
+    async fn vector_search(
+        &self,
+        _: &IndexMetadata,
+        _: &[f32],
+        _: &Filters,
+        limit: usize,
+    ) -> Result<Vec<Hit>> {
+        self.searches.lock().unwrap().push("vector");
+        Ok(self.hits(limit))
+    }
+}
+
+fn definition() -> Definition {
+    serde_json::from_value(json!({
+        "fields": [
+            {"name": "title", "path": "info.title", "type": "text", "embed": true},
+            {"name": "brand", "type": "keyword", "facet": true},
+            {"name": "price", "type": "number"}
+        ]
+    }))
+    .unwrap()
+}
+
+fn product(id: u32, title: &str, brand: &Value) -> Value {
+    json!({"id": id, "info": {"title": title}, "brand": brand, "price": 10})
+}
+
+fn engine_with(index: &Arc<FakeIndex>, model: &'static str, options: Options) -> Engine {
+    let reranker: Arc<dyn Reranker> = Arc::new(FakeReranker);
+    Engine::new(
+        Arc::<FakeIndex>::clone(index),
+        Arc::new(FakeEmbedder(model)),
+        Some(reranker),
+        options,
+    )
+}
+
+async fn filled() -> (Arc<FakeIndex>, Engine) {
+    let index = Arc::new(FakeIndex::default());
+    let engine = engine_with(
+        &index,
+        "m1",
+        Options {
+            rerank_top: 2,
+            ..Options::default()
+        },
+    );
+    assert!(
+        engine.create_index("shop", definition()).await.unwrap(),
+        "the index is new"
+    );
+    let products = vec![
+        product(1, "heater", &json!("acme")),
+        product(2, "electric heater", &json!(["acme", "acme", "other"])),
+        product(3, "a much longer title for a fan", &json!("zeta")),
+    ];
+    let written = engine.index_documents("shop", products).await.unwrap();
+    assert_eq!(written, 3, "every product is written");
+    (index, engine)
+}
+
+#[tokio::test]
+async fn creating_twice_is_harmless_but_a_changed_definition_conflicts() {
+    let (index, engine) = filled().await;
+    assert!(!engine.create_index("shop", definition()).await.unwrap());
+    let mut changed = definition();
+    changed.fields[0].boost = 5;
+    let result = engine.create_index("shop", changed.clone()).await;
+    assert!(matches!(result, Err(Error::Conflict(_))));
+    assert_eq!(index.documents.lock().unwrap().len(), 3);
+
+    engine.delete_index("shop").await.unwrap();
+    assert!(
+        engine.create_index("shop", changed).await.unwrap(),
+        "the index is new"
+    );
+}
+
+#[tokio::test]
+async fn unknown_or_deleted_indexes_are_reported() {
+    let (_, engine) = filled().await;
+    let request = SearchRequest::new("heater");
+    let missing = engine.search("nope", &request).await;
+    assert!(matches!(missing, Err(Error::IndexNotFound(name)) if name == "nope"));
+    engine.delete_index("shop").await.unwrap();
+    assert!(matches!(
+        engine.search("shop", &request).await,
+        Err(Error::IndexNotFound(_))
+    ));
+    assert!(matches!(
+        engine.delete_index("shop").await,
+        Err(Error::IndexNotFound(_))
+    ));
+}
+
+#[tokio::test]
+async fn an_index_built_with_another_model_is_refused() {
+    let (index, _) = filled().await;
+    let other = engine_with(&index, "m2", Options::default());
+    let search = other.search("shop", &SearchRequest::new("heater")).await;
+    assert!(matches!(search, Err(Error::Conflict(m)) if m.contains("`m1`") && m.contains("`m2`")));
+    let write = other
+        .index_documents("shop", vec![product(9, "x", &json!("y"))])
+        .await;
+    assert!(matches!(write, Err(Error::Conflict(_))));
+}
+
+#[tokio::test]
+async fn one_bad_document_rejects_the_batch_and_all_problems_are_listed() {
+    let (index, engine) = filled().await;
+    let batch = vec![
+        product(4, "fine", &json!("acme")),
+        json!({"id": 5}),
+        product(4, "again", &json!("acme")),
+    ];
+    let Err(Error::InvalidDocuments(problems)) = engine.index_documents("shop", batch).await else {
+        panic!("expected invalid documents");
+    };
+    assert_eq!(problems.len(), 2);
+    assert!(problems[0].starts_with("document 1:"));
+    assert!(problems[1].contains("id `4` is repeated"));
+    assert_eq!(index.documents.lock().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn each_mode_runs_only_the_searches_it_needs() {
+    for (mode, expected) in [
+        (Mode::Hybrid, vec!["keyword", "vector"]),
+        (Mode::Keyword, vec!["keyword"]),
+        (Mode::Semantic, vec!["vector"]),
+    ] {
+        let (index, engine) = filled().await;
+        let request = SearchRequest {
+            mode,
+            ..SearchRequest::new("heater")
+        };
+        engine.search("shop", &request).await.unwrap();
+        let mut searches = index.searches.lock().unwrap().clone();
+        searches.sort_unstable();
+        assert_eq!(searches, expected);
+    }
+}
+
+#[tokio::test]
+async fn facets_count_all_candidates_while_hits_are_paged() {
+    let (_, engine) = filled().await;
+    let request = SearchRequest {
+        size: 1,
+        from: 1,
+        ..SearchRequest::new("heater")
+    };
+    let response = engine.search("shop", &request).await.unwrap();
+    assert_eq!(response.candidates, 3);
+    assert_eq!(response.hits.len(), 1);
+    assert_eq!(
+        response.hits[0].document["info"]["title"],
+        "electric heater"
+    );
+    assert_eq!(
+        json!(response.facets),
+        json!({"brand": [
+            {"value": "acme", "count": 2},
+            {"value": "other", "count": 1},
+            {"value": "zeta", "count": 1}
+        ]})
+    );
+}
+
+#[tokio::test]
+async fn reranking_reorders_only_the_top_candidates() {
+    let (_, engine) = filled().await;
+    let request = SearchRequest {
+        rerank: Some(true),
+        ..SearchRequest::new("heater")
+    };
+    let response = engine.search("shop", &request).await.unwrap();
+    let order: Vec<&str> = response.hits.iter().map(|h| h.id.as_str()).collect();
+    assert_eq!(order, ["2", "1", "3"]);
+    assert!(response.reranked);
+    assert!(response.hits.windows(2).all(|w| w[0].score >= w[1].score));
+}
+
+#[tokio::test]
+async fn invalid_requests_are_rejected_before_searching() {
+    let (index, engine) = filled().await;
+    let with_filter = |name: &str, filter: Value| SearchRequest {
+        filters: serde_json::from_value(json!({name: filter})).unwrap(),
+        ..SearchRequest::new("heater")
+    };
+    for request in [
+        SearchRequest::new("  "),
+        SearchRequest {
+            size: 0,
+            ..SearchRequest::new("heater")
+        },
+        SearchRequest {
+            size: 50,
+            from: 60,
+            ..SearchRequest::new("heater")
+        },
+        with_filter("unknown", json!(["x"])),
+        with_filter("brand", json!({"gte": 1})),
+        with_filter("price", json!({})),
+        with_filter("brand", json!([])),
+        with_filter("price", json!(["cheap"])),
+    ] {
+        let result = engine.search("shop", &request).await;
+        assert!(matches!(result, Err(Error::Invalid(_))), "{request:?}");
+    }
+    assert!(index.searches.lock().unwrap().is_empty());
+
+    let engine = Engine::new(
+        Arc::<FakeIndex>::clone(&index),
+        Arc::new(FakeEmbedder("m1")),
+        None,
+        Options::default(),
+    );
+    let request = SearchRequest {
+        rerank: Some(true),
+        ..SearchRequest::new("heater")
+    };
+    assert!(matches!(
+        engine.search("shop", &request).await,
+        Err(Error::Invalid(_))
+    ));
+}

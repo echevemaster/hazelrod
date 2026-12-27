@@ -1,0 +1,346 @@
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+
+use serde_json::Value;
+use tokio::sync::RwLock;
+
+use crate::document::{PreparedDocument, embed_text, extract, prepare};
+use crate::fusion::rrf;
+use crate::model::{
+    Definition, FacetValue, FieldKind, Filter, Hit, IndexMetadata, Mode, SearchRequest,
+    SearchResponse, validate_name,
+};
+use crate::ports::{Embedder, Reranker, SearchIndex};
+use crate::{Error, Result};
+
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Results requested from each search before merging.
+    pub candidates: usize,
+    pub rrf_k: f64,
+    /// How many of the merged results are reranked.
+    pub rerank_top: usize,
+    pub rerank_by_default: bool,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            candidates: 100,
+            rrf_k: 60.0,
+            rerank_top: 30,
+            rerank_by_default: false,
+        }
+    }
+}
+
+/// Use cases of Hazelrod. Index definitions are cached, so only one process
+/// may create or delete indexes.
+pub struct Engine {
+    index: Arc<dyn SearchIndex>,
+    embedder: Arc<dyn Embedder>,
+    reranker: Option<Arc<dyn Reranker>>,
+    options: Options,
+    known: RwLock<HashMap<String, Arc<IndexMetadata>>>,
+}
+
+impl std::fmt::Debug for Engine {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Engine")
+            .field("options", &self.options)
+            .finish_non_exhaustive()
+    }
+}
+
+impl Engine {
+    pub fn new(
+        index: Arc<dyn SearchIndex>,
+        embedder: Arc<dyn Embedder>,
+        reranker: Option<Arc<dyn Reranker>>,
+        options: Options,
+    ) -> Self {
+        Self {
+            index,
+            embedder,
+            reranker,
+            options,
+            known: RwLock::default(),
+        }
+    }
+
+    pub async fn list_indexes(&self) -> Result<Vec<IndexMetadata>> {
+        self.index.list().await
+    }
+
+    /// Creating an index again with the same definition changes nothing.
+    /// Returns whether the index is new.
+    pub async fn create_index(&self, name: &str, definition: Definition) -> Result<bool> {
+        validate_name("index", name)?;
+        definition.validate()?;
+        // Held to the end so that concurrent creations cannot interleave.
+        let mut known = self.known.write().await;
+        let wanted = IndexMetadata {
+            name: name.into(),
+            definition,
+            embedding: self.embedder.spec().await?,
+        };
+        let existing = self.find(name).await?;
+        let created = existing.is_none();
+        match existing {
+            Some(existing) if existing != wanted => {
+                return Err(Error::Conflict(format!(
+                    "index `{name}` already exists with a different definition or embedding \
+                     model: delete it and index the documents again"
+                )));
+            }
+            Some(_) => {}
+            None => self.index.create(&wanted).await?,
+        }
+        known.insert(name.into(), Arc::new(wanted));
+        Ok(created)
+    }
+
+    pub async fn delete_index(&self, name: &str) -> Result<()> {
+        let mut known = self.known.write().await;
+        let existing = self
+            .find(name)
+            .await?
+            .ok_or_else(|| Error::IndexNotFound(name.into()))?;
+        known.remove(name);
+        self.index.delete(&existing).await
+    }
+
+    /// Inserts or replaces documents by id. Either every document is valid or
+    /// nothing is written.
+    pub async fn index_documents(&self, name: &str, documents: Vec<Value>) -> Result<usize> {
+        let index = self.metadata(name).await?;
+        let mut prepared: Vec<PreparedDocument> = Vec::with_capacity(documents.len());
+        let mut problems = Vec::new();
+        let mut ids = HashSet::new();
+        for (position, source) in documents.into_iter().enumerate() {
+            match prepare(&index.definition, source) {
+                Ok(document) if !ids.insert(document.id.clone()) => problems.push(format!(
+                    "document {position}: id `{}` is repeated",
+                    document.id
+                )),
+                Ok(document) => prepared.push(document),
+                Err(problem) => problems.push(format!("document {position}: {problem}")),
+            }
+        }
+        if !problems.is_empty() {
+            return Err(Error::InvalidDocuments(problems));
+        }
+        if prepared.is_empty() {
+            return Ok(0);
+        }
+
+        let texts: Vec<String> = prepared.iter().map(|d| d.embed_text.clone()).collect();
+        let vectors = self.embedder.embed_passages(&texts).await?;
+        if vectors.len() != prepared.len() {
+            return Err(Error::backend(
+                "embedder",
+                format!("{} vectors for {} texts", vectors.len(), prepared.len()),
+            ));
+        }
+        let batch: Vec<_> = prepared.into_iter().zip(vectors).collect();
+        self.index.upsert(&index, &batch).await?;
+        Ok(batch.len())
+    }
+
+    pub async fn search(&self, name: &str, request: &SearchRequest) -> Result<SearchResponse> {
+        let index = self.metadata(name).await?;
+        self.validate(&index.definition, request)?;
+        let query = request.query.trim();
+        let limit = self.options.candidates;
+        let keyword = self
+            .index
+            .keyword_search(&index, query, &request.filters, limit);
+        let semantic = async {
+            let vector = self.embedder.embed_query(query).await?;
+            self.index
+                .vector_search(&index, &vector, &request.filters, limit)
+                .await
+        };
+        let mut hits = match request.mode {
+            Mode::Keyword => keyword.await?,
+            Mode::Semantic => semantic.await?,
+            Mode::Hybrid => {
+                let (keyword, semantic) = tokio::try_join!(keyword, semantic)?;
+                rrf(vec![keyword, semantic], self.options.rrf_k)
+            }
+        };
+
+        let reranker = self.reranker_for(request)?;
+        if let Some(reranker) = reranker {
+            self.rerank(reranker, &index.definition, query, &mut hits)
+                .await?;
+        }
+        Ok(SearchResponse {
+            candidates: hits.len(),
+            reranked: reranker.is_some(),
+            facets: facets(&index.definition, &hits),
+            hits: hits
+                .into_iter()
+                .skip(request.from)
+                .take(request.size)
+                .collect(),
+        })
+    }
+
+    async fn find(&self, name: &str) -> Result<Option<IndexMetadata>> {
+        let indexes = self.index.list().await?;
+        Ok(indexes.into_iter().find(|index| index.name == name))
+    }
+
+    async fn metadata(&self, name: &str) -> Result<Arc<IndexMetadata>> {
+        if let Some(index) = self.known.read().await.get(name) {
+            return Ok(Arc::clone(index));
+        }
+        let mut known = self.known.write().await;
+        let index = self
+            .find(name)
+            .await?
+            .ok_or_else(|| Error::IndexNotFound(name.into()))?;
+        let current = self.embedder.spec().await?;
+        if index.embedding != current {
+            return Err(Error::Conflict(format!(
+                "index `{name}` was built with `{}` and the embedder now runs `{}`: delete the \
+                 index and index the documents again",
+                index.embedding.model, current.model
+            )));
+        }
+        let index = Arc::new(index);
+        known.insert(name.into(), Arc::clone(&index));
+        Ok(index)
+    }
+
+    fn reranker_for(&self, request: &SearchRequest) -> Result<Option<&dyn Reranker>> {
+        if !request.rerank.unwrap_or(self.options.rerank_by_default) {
+            return Ok(None);
+        }
+        match &self.reranker {
+            Some(reranker) => Ok(Some(reranker.as_ref())),
+            None => Err(Error::Invalid("no reranker is configured".into())),
+        }
+    }
+
+    /// Reorders the first candidates; the rest keep their order below them.
+    async fn rerank(
+        &self,
+        reranker: &dyn Reranker,
+        definition: &Definition,
+        query: &str,
+        hits: &mut [Hit],
+    ) -> Result<()> {
+        let top = self.options.rerank_top.min(hits.len());
+        if top == 0 {
+            return Ok(());
+        }
+        let (head, tail) = hits.split_at_mut(top);
+        let texts: Vec<String> = head
+            .iter()
+            .map(|hit| {
+                let values = extract(definition, &hit.document).unwrap_or_default();
+                embed_text(definition, &values)
+            })
+            .collect();
+        let scores = reranker.rerank(query, &texts).await?;
+        if scores.len() != head.len() {
+            return Err(Error::backend(
+                "reranker",
+                format!("{} scores for {} texts", scores.len(), head.len()),
+            ));
+        }
+        for (hit, score) in head.iter_mut().zip(scores) {
+            hit.score = score;
+        }
+        head.sort_by(|a, b| b.score.total_cmp(&a.score));
+        // Tail scores come from another scale: shift them below the head so
+        // the response stays ordered by score.
+        if let (Some(last), Some(first)) = (head.last(), tail.first()) {
+            let shift = last.score - first.score;
+            if shift < 0.0 {
+                for hit in tail {
+                    hit.score += shift;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn validate(&self, definition: &Definition, request: &SearchRequest) -> Result<()> {
+        let invalid = |message: String| Err(Error::Invalid(message));
+        if request.query.trim().is_empty() {
+            return invalid("query is empty".into());
+        }
+        if request.size == 0 {
+            return invalid("size must be at least 1".into());
+        }
+        if request.from.saturating_add(request.size) > self.options.candidates {
+            return invalid(format!(
+                "from + size cannot exceed {} candidates",
+                self.options.candidates
+            ));
+        }
+        for (name, filter) in &request.filters {
+            let Some(field) = definition.field(name) else {
+                return invalid(format!("unknown filter field `{name}`"));
+            };
+            match filter {
+                Filter::Range(_) if field.kind != FieldKind::Number => {
+                    return invalid(format!("`{name}` is not a number: use a list of values"));
+                }
+                Filter::Range(range) if range.gte.is_none() && range.lte.is_none() => {
+                    return invalid(format!("range on `{name}` needs `gte` or `lte`"));
+                }
+                Filter::Range(_) => {}
+                Filter::AnyOf(values) => {
+                    let matches_kind = |value: &Value| match field.kind {
+                        FieldKind::Text | FieldKind::Keyword => value.is_string(),
+                        FieldKind::Number => value.is_number(),
+                        FieldKind::Boolean => value.is_boolean(),
+                    };
+                    if values.is_empty() || !values.iter().all(matches_kind) {
+                        return invalid(format!(
+                            "filter on `{name}` needs a non-empty list of values of its type"
+                        ));
+                    }
+                }
+            }
+        }
+        self.reranker_for(request).map(|_| ())
+    }
+}
+
+fn facets(definition: &Definition, hits: &[Hit]) -> BTreeMap<String, Vec<FacetValue>> {
+    let mut counts: BTreeMap<String, BTreeMap<String, FacetValue>> = definition
+        .fields
+        .iter()
+        .filter(|field| field.facet)
+        .map(|field| (field.name.clone(), BTreeMap::new()))
+        .collect();
+    for hit in hits {
+        let values = extract(definition, &hit.document).unwrap_or_default();
+        for (name, facet) in &mut counts {
+            // A value repeated inside one document counts once.
+            let mut seen = HashSet::new();
+            for value in values.get(name).into_iter().flatten() {
+                let key = value.to_string();
+                if seen.insert(key.clone()) {
+                    let value = value.clone();
+                    let entry = facet.entry(key).or_insert(FacetValue { value, count: 0 });
+                    entry.count += 1;
+                }
+            }
+        }
+    }
+    counts
+        .into_iter()
+        .map(|(name, facet)| {
+            let mut values: Vec<FacetValue> = facet.into_values().collect();
+            // Stable sort: equal counts stay in alphabetical order.
+            values.sort_by_key(|value| std::cmp::Reverse(value.count));
+            (name, values)
+        })
+        .collect()
+}
