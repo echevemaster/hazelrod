@@ -1,5 +1,7 @@
 # Hazelrod
 
+[![CI](https://github.com/echevemaster/hazelrod/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/echevemaster/hazelrod/actions/workflows/ci.yml)
+[![CodeRabbit reviews](https://img.shields.io/coderabbit/prs/github/echevemaster/hazelrod)](https://coderabbit.ai)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Rust 1.88 or newer](https://img.shields.io/badge/rust-1.88%2B-orange?logo=rust)](Cargo.toml)
 
