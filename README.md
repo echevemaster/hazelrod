@@ -24,7 +24,9 @@ export TEI_TAG=cpu-arm64-1.9   # only on ARM machines
 docker compose up -d
 ```
 
-The first start downloads the embedding model (about 1.1 GB).
+The first start downloads the embedding model (about 1.1 GB). Until it is
+loaded, requests that need it fail with `embedder failed`; follow the progress
+with `docker compose logs -f embedder`.
 
 **1. Declare the structure of your documents**
 
@@ -60,14 +62,16 @@ See [docs/api.md](docs/api.md) for every option and
 
 ## Before exposing it
 
-Ports are published on localhost only. Put a reverse proxy with TLS in front,
+Only the API is published, on localhost. Put a reverse proxy with TLS in front,
 and keep the API key on your server: whoever has it can also write and delete.
 
 ## Development
 
 ```bash
 cargo test --workspace                 # no services needed
-docker compose --profile rerank up -d manticore embedder reranker
+export HAZELROD_API_KEY=dev            # Compose requires a value
+docker compose -f compose.yml -f compose.dev.yml --profile rerank \
+  up -d manticore embedder reranker
 cargo test --workspace -- --ignored    # against the real services
 cargo clippy --workspace --all-targets -- -D warnings
 ```

@@ -51,7 +51,12 @@ embedding model, delete the index and send the documents again.
 The body is one document or a list, up to 32 MB. Either every document is valid
 or none is written, and the response lists each problem. The request returns once
 the documents can be searched; embedding is the slow part, so send batches of a
-few hundred. For large files run `hazelrod import <index> <file.jsonl>`.
+few hundred. For large files, with one
+document per line, use the import command:
+
+```bash
+docker compose run --rm -v "$PWD:/data:ro" hazelrod import shop /data/products.jsonl
+```
 
 ## Searching
 

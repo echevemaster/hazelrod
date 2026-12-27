@@ -1,0 +1,9 @@
+# Development only: publishes the services that have no authentication on
+# localhost, so that the tests and a local `cargo run` can reach them.
+services:
+  manticore:
+    ports: ["127.0.0.1:9308:9308"]
+  embedder:
+    ports: ["127.0.0.1:8081:80"]
+  reranker:
+    ports: ["127.0.0.1:8082:80"]
