@@ -4,6 +4,10 @@ Send the key as `Authorization: Bearer <key>`. Errors are JSON:
 `{"error": "...", "details": ["..."]}`, with `details` only for invalid
 documents.
 
+Without keys, the server only listens on localhost and only accepts requests
+addressed to `localhost` or a loopback address such as `127.0.0.1`; others fail
+with `403`. This stops web pages open on the same machine from reaching it.
+
 There are two keys, of at least 16 characters each:
 
 - `HAZELROD_API_KEY` allows everything.

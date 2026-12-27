@@ -1,11 +1,12 @@
 //! HTTP API.
 
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest as _, Path, Request, State};
+use axum::http::uri::Authority;
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -34,7 +35,7 @@ const MAX_WRITES: usize = 2;
 const TURN_WAIT: Duration = Duration::from_secs(60);
 /// Longest upload, so that stalled clients give their turn back.
 const UPLOAD_WAIT: Duration = Duration::from_secs(30);
-/// Rejected keys are logged at most this often, and long paths are cut, so
+/// Rejected requests are logged at most this often, and long paths are cut, so
 /// that they cannot push other events out of a log of limited size.
 const REJECTION_LOG_INTERVAL: Duration = Duration::from_secs(10);
 const MAX_LOGGED_PATH: usize = 100;
@@ -78,7 +79,7 @@ struct Access {
 }
 
 impl Access {
-    fn log_rejection(&self, request: &Request, status: StatusCode) {
+    fn log_rejection(&self, request: &Request, status: StatusCode, reason: &str) {
         let mut rejections = self
             .rejections
             .lock()
@@ -97,7 +98,7 @@ impl Access {
             path,
             peer = peer.map(|peer| peer.0.to_string()),
             unlogged = rejections.unlogged,
-            "missing, wrong or insufficient API key"
+            "{reason}"
         );
         *rejections = Rejections {
             logged: Some(Instant::now()),
@@ -163,8 +164,9 @@ pub fn router(engine: Arc<Engine>, keys: Option<Keys>) -> Router {
         .route("/indexes", get(list_indexes))
         .route("/indexes/{name}", put(create_index).delete(delete_index))
         .route("/indexes/{name}/documents", index_documents)
-        .layer(from_fn_with_state(access, allow_everything))
+        .layer(from_fn_with_state(Arc::clone(&access), allow_everything))
         .merge(searches)
+        .layer(from_fn_with_state(access, require_local_name))
         .route("/health", get(async || Json(json!({"status": "ok"}))))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(engine)
@@ -204,9 +206,41 @@ impl Access {
                 "send the API key as `Authorization: Bearer <key>`",
             )
         };
-        self.log_rejection(request, status);
+        self.log_rejection(request, status, "missing, wrong or insufficient API key");
         ApiError(status, json!({"error": error})).into_response()
     }
+}
+
+/// Whether a request was addressed to this machine by a name that nobody else
+/// controls. Requests without a name do not come from a browser.
+fn is_local(request: &Request) -> bool {
+    let local = |authority: &Authority| {
+        let host = authority.host();
+        let address = host.trim_start_matches('[').trim_end_matches(']');
+        // Whatever comes before an `@` is not part of the name.
+        !authority.as_str().contains('@')
+            && (host.eq_ignore_ascii_case("localhost")
+                || address.parse().is_ok_and(|ip: IpAddr| ip.is_loopback()))
+    };
+    let mut names = request.headers().get_all(header::HOST).iter();
+    names.all(|name| Authority::try_from(name.as_bytes()).is_ok_and(|name| local(&name)))
+        && request.uri().authority().is_none_or(local)
+}
+
+/// Without keys the server only listens on localhost, but a web page open on
+/// this machine could still reach it by pointing its own name to 127.0.0.1.
+async fn require_local_name(
+    State(access): State<Arc<Access>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    if access.keys.is_some() || is_local(&request) {
+        return next.run(request).await;
+    }
+    let status = StatusCode::FORBIDDEN;
+    access.log_rejection(&request, status, "not addressed to localhost");
+    let error = "without HAZELROD_API_KEY, only requests to `localhost` are accepted";
+    ApiError(status, json!({"error": error})).into_response()
 }
 
 async fn allow_everything(

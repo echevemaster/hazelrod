@@ -487,3 +487,56 @@ async fn the_search_key_can_only_search() {
         assert_eq!(status, StatusCode::UNAUTHORIZED);
     }
 }
+
+/// Sends a request addressed to `host`, as a browser would.
+async fn send_to(app: &Router, host: &str, key: Option<&str>, path: &str) -> (StatusCode, String) {
+    let mut request = Request::builder().uri(path).header("Host", host);
+    if let Some(key) = key {
+        request = request.header("Authorization", format!("Bearer {key}"));
+    }
+    let request = request.body(Body::empty()).unwrap();
+    let response = app.clone().oneshot(request).await.unwrap();
+    let status = response.status();
+    let bytes = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    (status, String::from_utf8(bytes.into()).unwrap())
+}
+
+#[tokio::test]
+async fn without_a_key_only_local_names_are_served() {
+    let app = app(None);
+    for host in [
+        "localhost",
+        "LocalHost:7700",
+        "127.0.0.1:7700",
+        "127.8.8.8",
+        "[::1]:7700",
+    ] {
+        let (status, _) = send_to(&app, host, None, "/indexes").await;
+        assert_eq!(status, StatusCode::OK, "{host}");
+    }
+    // A web page can point its own name to 127.0.0.1 and call this server.
+    for host in [
+        "evil.example",
+        "evil.example:7700",
+        "localhost.evil.example",
+        "127.0.0.1.evil.example",
+        "192.168.1.5:7700",
+        "localhost@evil.example",
+        "",
+    ] {
+        let (status, answer) = send_to(&app, host, None, "/indexes").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "{host}");
+        assert!(answer.contains("HAZELROD_API_KEY"), "{answer}");
+        let (status, _) = send_to(&app, host, None, "/indexes/shop/search").await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "searching at {host}");
+    }
+    let (status, _) = send_to(&app, "evil.example", None, "/health").await;
+    assert_eq!(status, StatusCode::OK, "health tells nothing");
+}
+
+#[tokio::test]
+async fn with_a_key_any_name_is_served() {
+    let app = app(Some("secret"));
+    let (status, _) = send_to(&app, "shop.example", Some("secret"), "/indexes").await;
+    assert_eq!(status, StatusCode::OK);
+}
