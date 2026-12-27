@@ -142,6 +142,7 @@ impl Engine {
                 format!("{} vectors for {} texts", vectors.len(), prepared.len()),
             ));
         }
+        self.ensure_same_model(&index).await?;
         let batch: Vec<_> = prepared.into_iter().zip(vectors).collect();
         self.index.upsert(&index, &batch).await?;
         Ok(batch.len())
@@ -157,6 +158,7 @@ impl Engine {
             .keyword_search(&index, query, &request.filters, limit);
         let semantic = async {
             let vector = self.embedder.embed_query(query).await?;
+            self.ensure_same_model(&index).await?;
             self.index
                 .vector_search(&index, &vector, &request.filters, limit)
                 .await
@@ -201,17 +203,23 @@ impl Engine {
             .find(name)
             .await?
             .ok_or_else(|| Error::IndexNotFound(name.into()))?;
-        let current = self.embedder.spec().await?;
-        if index.embedding != current {
-            return Err(Error::Conflict(format!(
-                "index `{name}` was built with `{}` and the embedder now runs `{}`: delete the \
-                 index and index the documents again",
-                index.embedding.model, current.model
-            )));
-        }
         let index = Arc::new(index);
         known.insert(name.into(), Arc::clone(&index));
         Ok(index)
+    }
+
+    /// The embedder can be restarted with another model at any time, so this
+    /// runs after each embedding and before its vectors are used.
+    async fn ensure_same_model(&self, index: &IndexMetadata) -> Result<()> {
+        let current = self.embedder.spec().await?;
+        if index.embedding == current {
+            return Ok(());
+        }
+        Err(Error::Conflict(format!(
+            "index `{}` was built with `{}` and the embedder now runs `{}`: delete the index and \
+             index the documents again",
+            index.name, index.embedding.model, current.model
+        )))
     }
 
     fn reranker_for(&self, request: &SearchRequest) -> Result<Option<&dyn Reranker>> {

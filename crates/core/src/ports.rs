@@ -6,6 +6,7 @@ use crate::model::{EmbeddingSpec, Filters, Hit, IndexMetadata};
 
 #[async_trait]
 pub trait Embedder: Send + Sync {
+    /// Describes the model running right now; it must not be cached.
     async fn spec(&self) -> Result<EmbeddingSpec>;
     async fn embed_query(&self, text: &str) -> Result<Vec<f32>>;
     /// Returns one vector per text, in the same order.

@@ -203,6 +203,61 @@ async fn an_index_built_with_another_model_is_refused() {
     assert!(matches!(write, Err(Error::Conflict(_))));
 }
 
+/// Runs whichever model it was last told to, like a restarted model server.
+struct SwitchingEmbedder(Mutex<&'static str>);
+
+#[async_trait]
+impl Embedder for SwitchingEmbedder {
+    async fn spec(&self) -> Result<EmbeddingSpec> {
+        let model = *self.0.lock().unwrap();
+        FakeEmbedder(model).spec().await
+    }
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        FakeEmbedder("any").embed_query(text).await
+    }
+    async fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        FakeEmbedder("any").embed_passages(texts).await
+    }
+}
+
+#[tokio::test]
+async fn a_model_changed_while_running_is_detected() {
+    let index = Arc::new(FakeIndex::default());
+    let embedder = Arc::new(SwitchingEmbedder(Mutex::new("m1")));
+    let engine = Engine::new(
+        Arc::<FakeIndex>::clone(&index),
+        Arc::<SwitchingEmbedder>::clone(&embedder),
+        None,
+        Options::default(),
+    );
+    engine.create_index("shop", definition()).await.unwrap();
+    let write = async |id| {
+        let documents = vec![product(id, "heater", &json!("acme"))];
+        engine.index_documents("shop", documents).await
+    };
+    assert_eq!(write(1).await.unwrap(), 1);
+
+    *embedder.0.lock().unwrap() = "m2";
+    let refused = write(2).await;
+    assert!(matches!(refused, Err(Error::Conflict(_))), "{refused:?}");
+    assert_eq!(index.documents.lock().unwrap().len(), 1);
+    for (mode, allowed) in [
+        (Mode::Hybrid, false),
+        (Mode::Semantic, false),
+        (Mode::Keyword, true),
+    ] {
+        let request = SearchRequest {
+            mode,
+            ..SearchRequest::new("heater")
+        };
+        let result = engine.search("shop", &request).await;
+        assert_eq!(result.is_ok(), allowed, "{mode:?} search");
+    }
+
+    *embedder.0.lock().unwrap() = "m1";
+    assert_eq!(write(2).await.unwrap(), 1);
+}
+
 #[tokio::test]
 async fn one_bad_document_rejects_the_batch_and_all_problems_are_listed() {
     let (index, engine) = filled().await;
