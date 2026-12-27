@@ -97,6 +97,9 @@ enum Command {
     },
 }
 
+/// Shorter keys could be guessed.
+const MIN_KEY_LENGTH: usize = 16;
+
 /// Compose files pass unset variables as empty text.
 fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|text| !text.trim().is_empty())
@@ -144,7 +147,13 @@ impl Cli {
         let engine = self.settings.engine()?;
         match self.command {
             Command::Serve { listen, api_key } => {
-                let key = non_empty(api_key).map(|key| ApiKey::new(&key));
+                let key = non_empty(api_key);
+                ensure!(
+                    key.as_ref().is_none_or(|key| key.len() >= MIN_KEY_LENGTH),
+                    "the API key must have at least {MIN_KEY_LENGTH} characters, for example the \
+                     output of `openssl rand -hex 32`"
+                );
+                let key = key.map(|key| ApiKey::new(&key));
                 ensure!(
                     key.is_some() || listen.ip().is_loopback(),
                     "set HAZELROD_API_KEY to listen on {listen}: anyone could write to the indexes"
@@ -153,7 +162,9 @@ impl Cli {
                     .await
                     .with_context(|| format!("listening on {listen}"))?;
                 tracing::info!(%listen, "ready");
-                axum::serve(listener, router(Arc::new(engine), key))
+                let app = router(Arc::new(engine), key);
+                let app = app.into_make_service_with_connect_info::<SocketAddr>();
+                axum::serve(listener, app)
                     .with_graceful_shutdown(shutdown())
                     .await?;
                 Ok(())

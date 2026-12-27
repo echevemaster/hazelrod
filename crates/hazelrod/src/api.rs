@@ -1,9 +1,10 @@
 //! HTTP API.
 
+use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -12,11 +13,20 @@ use axum::{Json, Router};
 use hazelrod_core::Error;
 use hazelrod_core::engine::Engine;
 use hazelrod_core::model::{Definition, IndexMetadata, SearchRequest, SearchResponse};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
+use tokio::sync::Semaphore;
 
-/// Room for a few thousand typical products in one request.
-const MAX_BODY_BYTES: usize = 32 * 1024 * 1024;
+/// Limit for searches and index definitions.
+const MAX_BODY_BYTES: usize = 64 * 1024;
+const MAX_DOCUMENTS_BYTES: usize = 16 * 1024 * 1024;
+const MAX_DOCUMENTS: usize = 1000;
+/// Limit for `parsed_size`. A thousand detailed products need about half.
+const MAX_PARSED_BYTES: usize = 64 * 1024 * 1024;
+/// Writes processed at once; the others wait before their body is read. Two
+/// of the largest ones fit in the memory that `compose.yml` allows.
+const MAX_WRITES: usize = 2;
 
 /// Digest of the key that clients must send. Comparing digests keeps the
 /// timing of a wrong guess unrelated to the real key.
@@ -76,10 +86,14 @@ type ApiResult<T> = Result<T, ApiError>;
 type Body<T> = Result<Json<T>, JsonRejection>;
 
 pub fn router(engine: Arc<Engine>, key: Option<ApiKey>) -> Router {
+    let writes = Arc::new(Semaphore::new(MAX_WRITES));
+    let index_documents = post(index_documents)
+        .layer(DefaultBodyLimit::max(MAX_DOCUMENTS_BYTES))
+        .layer(from_fn_with_state(writes, take_turns));
     Router::new()
         .route("/indexes", get(list_indexes))
         .route("/indexes/{name}", put(create_index).delete(delete_index))
-        .route("/indexes/{name}/documents", post(index_documents))
+        .route("/indexes/{name}/documents", index_documents)
         .route("/indexes/{name}/search", post(search))
         .layer(from_fn_with_state(key, authorize))
         .route("/health", get(async || Json(json!({"status": "ok"}))))
@@ -98,11 +112,52 @@ async fn authorize(State(key): State<Option<ApiKey>>, request: Request, next: Ne
     if allowed {
         return next.run(request).await;
     }
+    // Behind a proxy or Docker this is their address, not the client's.
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+    tracing::warn!(
+        method = %request.method(),
+        path = request.uri().path(),
+        peer = peer.map(|peer| peer.0.to_string()),
+        "missing or wrong API key"
+    );
     ApiError(
         StatusCode::UNAUTHORIZED,
         json!({"error": "send the API key as `Authorization: Bearer <key>`"}),
     )
     .into_response()
+}
+
+async fn take_turns(
+    State(writes): State<Arc<Semaphore>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    // Only fails when the semaphore is closed, which never happens.
+    let _turn = writes.acquire().await.ok();
+    next.run(request).await
+}
+
+/// Estimates the memory that JSON takes once parsed, which can be 80 times its
+/// length: every object reserves room for several entries.
+fn parsed_size(json: &str) -> usize {
+    const OBJECT: usize = 700;
+    const ENTRY: usize = 150;
+    const VALUE: usize = 64;
+    let mut size = json.len();
+    let (mut in_text, mut escaped) = (false, false);
+    for byte in json.bytes() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = true,
+            b'"' => in_text = !in_text,
+            _ if in_text => {}
+            b'{' => size += OBJECT,
+            b':' => size += ENTRY,
+            b',' | b'[' => size += VALUE,
+            _ => {}
+        }
+    }
+    size
 }
 
 async fn list_indexes(State(engine): State<Arc<Engine>>) -> ApiResult<Json<Vec<IndexMetadata>>> {
@@ -115,6 +170,9 @@ async fn create_index(
     body: Body<Definition>,
 ) -> ApiResult<(StatusCode, Json<Value>)> {
     let created = engine.create_index(&name, body?.0).await?;
+    if created {
+        tracing::info!(index = name, "index created");
+    }
     let status = if created {
         StatusCode::CREATED
     } else {
@@ -128,6 +186,7 @@ async fn delete_index(
     Path(name): Path<String>,
 ) -> ApiResult<StatusCode> {
     engine.delete_index(&name).await?;
+    tracing::info!(index = name, "index deleted");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -135,13 +194,28 @@ async fn delete_index(
 async fn index_documents(
     State(engine): State<Arc<Engine>>,
     Path(name): Path<String>,
-    body: Body<Value>,
+    body: Body<Box<RawValue>>,
 ) -> ApiResult<Json<Value>> {
-    let documents = match body?.0 {
+    let too_large = |message: String| {
+        let error = json!({"error": format!("{message}: send smaller batches")});
+        Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, error))
+    };
+    let body = body?.0;
+    if parsed_size(body.get()) > MAX_PARSED_BYTES {
+        return too_large("the documents have too many values".into());
+    }
+    let documents: Value =
+        serde_json::from_str(body.get()).map_err(|error| Error::Invalid(error.to_string()))?;
+    drop(body);
+    let documents = match documents {
         Value::Array(documents) => documents,
         document => vec![document],
     };
+    if documents.len() > MAX_DOCUMENTS {
+        return too_large(format!("more than {MAX_DOCUMENTS} documents"));
+    }
     let indexed = engine.index_documents(&name, documents).await?;
+    tracing::info!(index = name, count = indexed, "documents indexed");
     Ok(Json(json!({"indexed": indexed})))
 }
 

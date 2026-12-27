@@ -269,3 +269,112 @@ async fn a_configured_key_protects_everything_but_health() {
     }
     assert_eq!(status("GET", "/health", None).await, StatusCode::OK);
 }
+
+#[tokio::test]
+async fn requests_that_would_exhaust_the_memory_are_rejected() {
+    let app = app(None);
+    let call = async |path: &str, body: &str| send(&app, "POST", path, None, body).await;
+    send(&app, "PUT", "/indexes/shop", None, &definition()).await;
+    let documents = "/indexes/shop/documents";
+    let large = StatusCode::PAYLOAD_TOO_LARGE;
+
+    let list = |item: &str, count: usize| format!("[{}]", vec![item; count].join(","));
+    for (what, body) in [
+        ("many numbers", list("0", 2_000_000)),
+        ("many objects", list(r#"{"a":0}"#, 500_000)),
+        (
+            "one document",
+            format!(r#"{{"sku":1,"x":{}}}"#, list("{}", 500_000)),
+        ),
+        ("many documents", list("{}", 1001)),
+        (
+            "many bytes",
+            format!(r#"{{"x":"{}"}}"#, "x".repeat(17 << 20)),
+        ),
+    ] {
+        let (status, answer) = call(documents, &body).await;
+        assert_eq!(status, large, "{what}: {answer}");
+        assert!(answer["error"].is_string(), "{what}");
+    }
+
+    // Punctuation inside texts takes no extra memory.
+    let text = r#"a,b:{c}[d]\"e\\"#.repeat(20_000);
+    let detailed = |sku: usize| {
+        let attributes: Vec<Value> = (0..30).map(|n| json!({"name": n, "value": "x"})).collect();
+        json!({"sku": sku, "info": {"name": "Mesa"}, "attributes": attributes})
+    };
+    let mut catalog: Vec<Value> = (1..=1000).map(detailed).collect();
+    catalog[0]["info"]["description"] = text.into();
+    let (status, answer) = call(documents, &json!(catalog).to_string()).await;
+    assert_eq!((status, answer), (StatusCode::OK, json!({"indexed": 1000})));
+
+    let search = "/indexes/shop/search";
+    let query = json!({"query": "x".repeat(1001), "mode": "keyword"});
+    let (status, _) = call(search, &query.to_string()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let query = json!({"query": "x", "filters": {"title": vec!["x"; 50_000]}});
+    assert_eq!(call(search, &query.to_string()).await.0, large);
+}
+
+#[tokio::test]
+async fn documents_must_be_sent_as_json() {
+    // Browsers ask for permission before sending this type to another site.
+    let app = app(None);
+    let request = Request::post("/indexes/shop/documents")
+        .header("Content-Type", "text/plain")
+        .body(Body::from("{}"))
+        .unwrap();
+    let response = app.oneshot(request).await.unwrap();
+    assert_eq!(response.status(), StatusCode::UNSUPPORTED_MEDIA_TYPE);
+}
+
+#[derive(Clone, Default)]
+struct Log(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Log {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().write(bytes)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn changes_and_rejected_keys_are_logged_without_the_key() {
+    let log = Log::default();
+    let writer = log.clone();
+    let subscriber = tracing_subscriber::fmt()
+        .with_ansi(false)
+        .with_writer(move || writer.clone())
+        .finish();
+    // Shared by every test in this file, so only lines about `audited` count.
+    tracing::subscriber::set_global_default(subscriber).unwrap();
+    let app = app(Some("the-right-key"));
+    let key = Some("the-right-key");
+    let one = json!({"sku": 1, "info": {"name": "Estufa"}}).to_string();
+    send(&app, "PUT", "/indexes/audited", key, &definition()).await;
+    send(&app, "POST", "/indexes/audited/documents", key, &one).await;
+    send(&app, "DELETE", "/indexes/audited", Some("a-wrong-key"), "").await;
+    send(&app, "DELETE", "/indexes/audited", key, "").await;
+
+    let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
+    let lines: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("audited"))
+        .collect();
+    let expected = [
+        ("INFO", "index created", "audited"),
+        ("INFO", "documents indexed", "audited"),
+        ("WARN", "wrong API key", "/indexes/audited"),
+        ("INFO", "index deleted", "audited"),
+    ];
+    assert_eq!(lines.len(), expected.len(), "{log}");
+    for (line, (level, event, target)) in lines.iter().zip(expected) {
+        assert!(
+            line.contains(level) && line.contains(event) && line.contains(target),
+            "{line}"
+        );
+    }
+    assert!(!log.contains("-key"), "keys stay out of the log: {log}");
+}

@@ -14,6 +14,9 @@ use crate::model::{
 use crate::ports::{Embedder, Reranker, SearchIndex};
 use crate::{Error, Result};
 
+/// Models ignore what goes beyond a few hundred words.
+const MAX_QUERY_CHARS: usize = 1000;
+
 #[derive(Debug, Clone)]
 pub struct Options {
     /// Results requested from each search before merging.
@@ -352,6 +355,9 @@ impl Engine {
         let invalid = |message: String| Err(Error::Invalid(message));
         if request.query.trim().is_empty() {
             return invalid("query is empty".into());
+        }
+        if request.query.chars().count() > MAX_QUERY_CHARS {
+            return invalid(format!("query is longer than {MAX_QUERY_CHARS} characters"));
         }
         if request.size == 0 {
             return invalid("size must be at least 1".into());

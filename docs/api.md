@@ -2,7 +2,10 @@
 
 Send the key as `Authorization: Bearer <key>`. Errors are JSON:
 `{"error": "...", "details": ["..."]}`, with `details` only for invalid
-documents.
+documents. The key needs at least 16 characters.
+
+The log records index creations and deletions, writes, and requests with a wrong
+key, never the key itself.
 
 | Request | What it does |
 |---|---|
@@ -85,7 +88,8 @@ embedding model, delete the index and send the documents again.
 
 ## Sending documents
 
-The body is one document or a list, up to 32 MB. If any document is invalid,
+The body is one document or a list of up to 1000, and at most 16 MB. Requests
+with more, or with an excessive number of values, fail with `413`. If any document is invalid,
 none is written, and the response lists each problem. The request returns once
 the documents can be searched; embedding is the slow part, so send batches of a
 few hundred.
@@ -115,6 +119,7 @@ docker compose run --rm -v "$PWD:/data:ro" hazelrod import shop /data/products.j
 }
 ```
 
+- `query`: up to 1000 characters.
 - `mode`: `hybrid` (default), `keyword` or `semantic`.
 - `filters`: a list matches any of its values; `gte` and `lte` limit numbers.
   Filters on different fields must all match. A document with several values
