@@ -10,6 +10,8 @@ license = "Apache-2.0"
 
 [workspace.dependencies]
 hazelrod-core = { path = "crates/core" }
+hazelrod-manticore = { path = "crates/manticore" }
+hazelrod-tei = { path = "crates/tei" }
 async-trait = "0.1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

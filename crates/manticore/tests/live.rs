@@ -1,0 +1,187 @@
+//! Needs Manticore: `docker compose up -d manticore`, then
+//! `cargo test -- --ignored`.
+#![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
+
+use hazelrod_core::document::prepare;
+use hazelrod_core::model::{Definition, EmbeddingSpec, Filters, Hit, IndexMetadata};
+use hazelrod_core::ports::SearchIndex;
+use hazelrod_manticore::ManticoreIndex;
+use serde_json::{Value, json};
+
+fn connect() -> ManticoreIndex {
+    let url = std::env::var("HAZELROD_INDEX_URL");
+    ManticoreIndex::new(url.as_deref().unwrap_or("http://127.0.0.1:9308")).unwrap()
+}
+
+fn metadata(name: &str) -> IndexMetadata {
+    let definition: Definition = serde_json::from_value(json!({
+        "id_path": "sku",
+        "language": "spanish",
+        "fields": [
+            {"name": "title", "path": "info.name", "type": "text", "boost": 3, "embed": true},
+            {"name": "order", "type": "text"},
+            {"name": "brand", "type": "keyword"},
+            {"name": "price", "path": "variants.price", "type": "number"},
+            {"name": "active", "type": "boolean"}
+        ]
+    }))
+    .unwrap();
+    definition.validate().unwrap();
+    IndexMetadata {
+        name: name.into(),
+        definition,
+        embedding: EmbeddingSpec {
+            model: "it's \"quoted\"".into(),
+            revision: None,
+            dimension: 3,
+            pooling: None,
+            query_prefix: String::new(),
+            passage_prefix: String::new(),
+        },
+    }
+}
+
+async fn filled(name: &str) -> (ManticoreIndex, IndexMetadata) {
+    let (engine, index) = (connect(), metadata(name));
+    engine.delete(&index).await.ok();
+    engine.create(&index).await.unwrap();
+    let rows: [(Value, [f32; 3]); 3] = [
+        (
+            json!({"sku": "a/1", "info": {"name": "Estufa eléctrica"}, "brand": ["Acme", "O'Neil"],
+                   "variants": [{"price": 10.5}, {"price": 99}], "active": true}),
+            [1.0, 0.0, 0.0],
+        ),
+        (
+            json!({"sku": 2, "info": {"name": "Auriculares Sony WH-1000XM5"}, "brand": "Sony",
+                   "variants": [{"price": 20}], "active": false}),
+            [0.0, 1.0, 0.0],
+        ),
+        (
+            json!({"sku": 3, "info": {"name": "Auriculares genéricos para el hogar"}, "order": "estufa"}),
+            [0.9, 0.1, 0.0],
+        ),
+    ];
+    let batch: Vec<_> = rows
+        .into_iter()
+        .map(|(source, vector)| (prepare(&index.definition, source).unwrap(), vector.to_vec()))
+        .collect();
+    engine.upsert(&index, &batch).await.unwrap();
+    (engine, index)
+}
+
+fn ids(hits: &[Hit]) -> Vec<&str> {
+    hits.iter().map(|hit| hit.id.as_str()).collect()
+}
+
+fn filters(value: Value) -> Filters {
+    serde_json::from_value(value).unwrap()
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn indexes_are_registered_and_removed_with_their_metadata() {
+    let (engine, index) = filled("test_registry").await;
+    assert!(
+        engine.list().await.unwrap().contains(&index),
+        "the metadata survives intact"
+    );
+    engine.delete(&index).await.unwrap();
+    assert!(
+        !engine.list().await.unwrap().contains(&index),
+        "the index is gone"
+    );
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn keyword_search_stems_ranks_and_returns_the_original_document() {
+    let (engine, index) = filled("test_keyword").await;
+    let search = async |query: &str| {
+        engine
+            .keyword_search(&index, query, &Filters::new(), 10)
+            .await
+            .unwrap()
+    };
+    let hits = search("ESTUFAS electricas").await;
+    assert_eq!(ids(&hits), ["a/1", "3"], "the boosted title goes first");
+    assert_eq!(hits[0].document["variants"][1]["price"], 99);
+    assert_eq!(ids(&search("auriculares wh-1000xm5").await), ["2", "3"]);
+    // Query syntax must be treated as plain text.
+    assert_eq!(ids(&search("sony | ( \" @title ~ ' \\ /").await), ["2"]);
+    assert!(search("inexistente").await.is_empty(), "nothing matches");
+    // The third document has "para el" only through stop words.
+    assert!(
+        search("para el con").await.is_empty(),
+        "stop words match nothing"
+    );
+    engine.delete(&index).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn both_searches_apply_every_kind_of_filter() {
+    let (engine, index) = filled("test_filters").await;
+    for (filter, expected) in [
+        (json!({}), vec!["2", "3", "a/1"]),
+        (json!({"brand": ["O'Neil"]}), vec!["a/1"]),
+        (json!({"brand": ["Sony", "Acme"]}), vec!["2", "a/1"]),
+        (json!({"title": ["Estufa eléctrica"]}), vec!["a/1"]),
+        (json!({"price": [10.5, 20]}), vec!["2", "a/1"]),
+        (json!({"price": {"gte": 50}}), vec!["a/1"]),
+        (json!({"price": {"gte": 15, "lte": 30}}), vec!["2"]),
+        (json!({"active": [false]}), vec!["2"]),
+        (json!({"active": [true], "brand": ["Sony"]}), vec![]),
+    ] {
+        let filter_set = filters(filter.clone());
+        let keyword = engine
+            .keyword_search(&index, "estufa auriculares", &filter_set, 10)
+            .await
+            .unwrap();
+        let vector = engine
+            .vector_search(&index, &[1.0, 0.0, 0.0], &filter_set, 10)
+            .await
+            .unwrap();
+        for (kind, hits) in [("keyword", keyword), ("vector", vector)] {
+            let mut found = ids(&hits);
+            found.sort_unstable();
+            assert_eq!(found, expected, "{kind} search with {filter}");
+        }
+    }
+    engine.delete(&index).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn vector_search_orders_by_similarity_and_upserts_replace() {
+    let (engine, index) = filled("test_vector").await;
+    let nearest = async || {
+        engine
+            .vector_search(&index, &[1.0, 0.0, 0.0], &Filters::new(), 2)
+            .await
+            .unwrap()
+    };
+    let hits = nearest().await;
+    assert_eq!(ids(&hits), ["a/1", "3"]);
+    assert!(
+        (hits[0].score - 1.0).abs() < 1e-6,
+        "identical vectors score 1"
+    );
+
+    let moved = json!({"sku": "a/1", "info": {"name": "Ventilador"}});
+    let moved = prepare(&index.definition, moved).unwrap();
+    engine
+        .upsert(&index, &[(moved, vec![0.0, 0.0, 1.0])])
+        .await
+        .unwrap();
+    assert_eq!(
+        ids(&nearest().await)[0],
+        "3",
+        "the replaced vector moved away"
+    );
+    let old = engine
+        .keyword_search(&index, "electrica", &Filters::new(), 10)
+        .await
+        .unwrap();
+    assert!(old.is_empty(), "the old text is no longer searchable");
+    engine.delete(&index).await.unwrap();
+}
