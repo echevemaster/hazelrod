@@ -32,6 +32,10 @@ fn failed(error: impl std::fmt::Display) -> Error {
     Error::backend("manticore", error)
 }
 
+fn unreachable(error: &reqwest::Error) -> Error {
+    Error::caused_by("manticore", error)
+}
+
 fn table(index: &IndexMetadata) -> String {
     format!("hz_{}", index.name)
 }
@@ -146,7 +150,7 @@ impl ManticoreIndex {
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .build()
-            .map_err(failed)?;
+            .map_err(|error| unreachable(&error))?;
         Ok(Self {
             http,
             url: url.trim_end_matches('/').to_owned(),
@@ -154,9 +158,9 @@ impl ManticoreIndex {
     }
 
     async fn send(&self, request: reqwest::RequestBuilder) -> Result<Value> {
-        let response = request.send().await.map_err(failed)?;
+        let response = request.send().await.map_err(|error| unreachable(&error))?;
         let status = response.status();
-        let body = response.text().await.map_err(failed)?;
+        let body = response.text().await.map_err(|error| unreachable(&error))?;
         // Errors may arrive with any status, as an object or inside a list.
         let value: Value =
             serde_json::from_str(&body).map_err(|_| failed(format!("{status}: {body}")))?;

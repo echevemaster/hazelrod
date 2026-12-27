@@ -40,7 +40,7 @@ impl Server {
             .connect_timeout(CONNECT_TIMEOUT)
             .timeout(REQUEST_TIMEOUT)
             .build()
-            .map_err(|error| Error::backend(name, error))?;
+            .map_err(|error| Error::caused_by(name, &error))?;
         Ok(Self {
             name,
             http,
@@ -63,7 +63,7 @@ impl Server {
     }
 
     async fn send<T: DeserializeOwned>(&self, request: reqwest::RequestBuilder) -> Result<T> {
-        let failed = |error: reqwest::Error| Error::backend(self.name, error);
+        let failed = |error: reqwest::Error| Error::caused_by(self.name, &error);
         let response = request.send().await.map_err(failed)?;
         let status = response.status();
         if !status.is_success() {

@@ -24,6 +24,19 @@ impl Error {
             message: message.to_string(),
         }
     }
+
+    /// Like [`Error::backend`], with every underlying cause: network errors
+    /// keep the useful part, such as "connection refused", in their sources.
+    pub fn caused_by(service: &'static str, error: &dyn std::error::Error) -> Self {
+        let mut message = error.to_string();
+        let mut source = error.source();
+        while let Some(cause) = source {
+            message.push_str(": ");
+            message.push_str(&cause.to_string());
+            source = cause.source();
+        }
+        Self::backend(service, message)
+    }
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
