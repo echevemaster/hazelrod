@@ -4,3 +4,12 @@
 .env.*
 !.env.example
 .DS_Store
+
+# Local agent tools and task notes
+/.atl/
+/odd/
+/.codegraph/
+
+# Python scripts
+__pycache__/
+.venv/
