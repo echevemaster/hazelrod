@@ -32,7 +32,8 @@ const fn state_after(error: &Error) -> &'static str {
             "failed and may be partly stored. Importing the file again is safe: documents with \
              the same id are replaced"
         }
-        _ => "was not stored. The option --batch sets how many documents go in each one",
+        Error::Invalid(_) => "was not stored. Use a smaller --batch",
+        _ => "was not stored",
     }
 }
 
@@ -77,5 +78,7 @@ mod tests {
         let refused = state_after(&Error::Invalid("send smaller batches".into()));
         assert!(refused.contains("not stored"), "{refused}");
         assert!(refused.contains("--batch"), "{refused}");
+        let replaced = state_after(&Error::Conflict("the index was recreated".into()));
+        assert_eq!(replaced, "was not stored");
     }
 }

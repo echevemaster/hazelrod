@@ -100,10 +100,10 @@ categories or materials. Prices, stock and codes add no meaning: use filters.
 At least one `text` field and one field with `embed` are required. Anything
 else in your documents is stored and returned, but not searched.
 
-Declaring the same index again keeps its documents. If a deletion failed
-halfway, it makes the index usable again, without documents. To change the
-definition or the embedding model, delete the index and send the documents
-again.
+Declaring the same index again keeps its documents. If a deletion fails, send it
+again: some or all documents may still be there. Declaring the index instead
+makes it usable again with whatever was left. To change the definition or the
+embedding model, delete the index and send the documents again.
 
 ## Sending documents
 
