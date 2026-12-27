@@ -48,11 +48,15 @@ embedding model, delete the index and send the documents again.
 
 ## Sending documents
 
-The body is one document or a list, up to 32 MB. Either every document is valid
-or none is written, and the response lists each problem. The request returns once
+The body is one document or a list, up to 32 MB. If any document is invalid,
+none is written, and the response lists each problem. The request returns once
 the documents can be searched; embedding is the slow part, so send batches of a
-few hundred. For large files, with one
-document per line, use the import command:
+few hundred.
+
+If a service fails during a large write (`502`), some documents may already be
+stored. Send the whole request again: documents with the same id are replaced.
+
+For large files, with one document per line, use the import command:
 
 ```bash
 docker compose run --rm -v "$PWD:/data:ro" hazelrod import shop /data/products.jsonl
