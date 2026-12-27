@@ -50,6 +50,7 @@ struct FakeIndex {
     indexes: Mutex<Vec<IndexMetadata>>,
     documents: Mutex<Vec<(PreparedDocument, Vec<f32>)>>,
     searches: Mutex<Vec<&'static str>>,
+    filters: Mutex<Vec<Filters>>,
 }
 
 impl FakeIndex {
@@ -90,9 +91,10 @@ impl SearchIndex for FakeIndex {
         &self,
         _: &IndexMetadata,
         _: &str,
-        _: &Filters,
+        filters: &Filters,
         limit: usize,
     ) -> Result<Vec<Hit>> {
+        self.filters.lock().unwrap().push(filters.clone());
         self.searches.lock().unwrap().push("keyword");
         Ok(self.hits(limit))
     }
@@ -100,9 +102,10 @@ impl SearchIndex for FakeIndex {
         &self,
         _: &IndexMetadata,
         _: &[f32],
-        _: &Filters,
+        filters: &Filters,
         limit: usize,
     ) -> Result<Vec<Hit>> {
+        self.filters.lock().unwrap().push(filters.clone());
         self.searches.lock().unwrap().push("vector");
         Ok(self.hits(limit))
     }
@@ -376,4 +379,214 @@ async fn invalid_requests_are_rejected_before_searching() {
         engine.search("shop", &request).await,
         Err(Error::Invalid(_))
     ));
+}
+
+#[tokio::test]
+async fn filters_reach_both_searches() {
+    let (index, engine) = filled().await;
+    let filters: Filters = serde_json::from_value(json!({"brand": ["acme"]})).unwrap();
+    let request = SearchRequest {
+        filters: filters.clone(),
+        ..SearchRequest::new("heater")
+    };
+    engine.search("shop", &request).await.unwrap();
+    assert_eq!(*index.filters.lock().unwrap(), [filters.clone(), filters]);
+}
+
+/// Model servers that misbehave in the way each field says.
+struct OddModels {
+    missing: usize,
+}
+
+#[async_trait]
+impl Embedder for OddModels {
+    async fn spec(&self) -> Result<EmbeddingSpec> {
+        FakeEmbedder("m1").spec().await
+    }
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        FakeEmbedder("m1").embed_query(text).await
+    }
+    async fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        let kept = &texts[self.missing..];
+        FakeEmbedder("m1").embed_passages(kept).await
+    }
+}
+
+#[async_trait]
+impl Reranker for OddModels {
+    async fn rerank(&self, _: &str, texts: &[String]) -> Result<Vec<f64>> {
+        let scores = texts.iter().map(|text| -f64::from(length(text)));
+        Ok(scores.skip(self.missing).collect())
+    }
+}
+
+fn odd_engine(index: &Arc<FakeIndex>, missing: usize) -> Engine {
+    let options = Options {
+        rerank_top: 2,
+        ..Options::default()
+    };
+    let index = Arc::<FakeIndex>::clone(index);
+    let reranker: Arc<dyn Reranker> = Arc::new(OddModels { missing });
+    Engine::new(
+        index,
+        Arc::new(OddModels { missing }),
+        Some(reranker),
+        options,
+    )
+}
+
+#[tokio::test]
+async fn incomplete_model_answers_are_errors() {
+    let (index, _) = filled().await;
+    let engine = odd_engine(&index, 1);
+    let documents = vec![product(7, "heater", &json!("acme"))];
+    let write = engine.index_documents("shop", documents).await;
+    assert!(matches!(write, Err(Error::Backend { .. })), "{write:?}");
+    assert_eq!(index.documents.lock().unwrap().len(), 3);
+    let request = SearchRequest {
+        rerank: Some(true),
+        ..SearchRequest::new("heater")
+    };
+    let search = engine.search("shop", &request).await;
+    assert!(matches!(search, Err(Error::Backend { .. })), "{search:?}");
+}
+
+#[tokio::test]
+async fn negative_reranker_scores_stay_above_the_rest() {
+    let (index, _) = filled().await;
+    let request = SearchRequest {
+        rerank: Some(true),
+        ..SearchRequest::new("heater")
+    };
+    let response = odd_engine(&index, 0)
+        .search("shop", &request)
+        .await
+        .unwrap();
+    let scores: Vec<f64> = response.hits.iter().map(|hit| hit.score).collect();
+    assert_eq!(scores.len(), 3);
+    assert!(scores.is_sorted_by(|a, b| a >= b), "{scores:?}");
+}
+
+/// Waits inside `embed_passages` until released.
+#[derive(Default)]
+struct SlowEmbedder {
+    started: tokio::sync::Notify,
+    release: tokio::sync::Notify,
+}
+
+#[async_trait]
+impl Embedder for SlowEmbedder {
+    async fn spec(&self) -> Result<EmbeddingSpec> {
+        FakeEmbedder("m1").spec().await
+    }
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        FakeEmbedder("m1").embed_query(text).await
+    }
+    async fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        self.started.notify_one();
+        self.release.notified().await;
+        FakeEmbedder("m1").embed_passages(texts).await
+    }
+}
+
+#[tokio::test]
+async fn documents_are_not_written_to_an_index_recreated_meanwhile() {
+    let index = Arc::new(FakeIndex::default());
+    let embedder = Arc::new(SlowEmbedder::default());
+    let engine = Engine::new(
+        Arc::<FakeIndex>::clone(&index),
+        Arc::<SlowEmbedder>::clone(&embedder),
+        None,
+        Options::default(),
+    );
+    engine.create_index("shop", definition()).await.unwrap();
+    let write = engine.index_documents("shop", vec![product(1, "heater", &json!("acme"))]);
+    let recreate = async {
+        embedder.started.notified().await;
+        let mut changed = definition();
+        changed.fields[0].boost = 5;
+        engine.delete_index("shop").await.unwrap();
+        engine.create_index("shop", changed).await.unwrap();
+        embedder.release.notify_one();
+    };
+    let (written, ()) = tokio::join!(write, recreate);
+    assert!(matches!(written, Err(Error::Conflict(_))), "{written:?}");
+    assert!(
+        index.documents.lock().unwrap().is_empty(),
+        "nothing is written"
+    );
+}
+
+/// Never answers `list` once told to hang.
+#[derive(Default)]
+struct HangingIndex {
+    inner: FakeIndex,
+    hang: std::sync::atomic::AtomicBool,
+}
+
+#[async_trait]
+impl SearchIndex for HangingIndex {
+    async fn list(&self) -> Result<Vec<IndexMetadata>> {
+        if self.hang.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
+        self.inner.list().await
+    }
+    async fn create(&self, index: &IndexMetadata) -> Result<()> {
+        self.inner.create(index).await
+    }
+    async fn delete(&self, index: &IndexMetadata) -> Result<()> {
+        self.inner.delete(index).await
+    }
+    async fn upsert(
+        &self,
+        index: &IndexMetadata,
+        batch: &[(PreparedDocument, Vec<f32>)],
+    ) -> Result<()> {
+        self.inner.upsert(index, batch).await
+    }
+    async fn keyword_search(
+        &self,
+        index: &IndexMetadata,
+        query: &str,
+        filters: &Filters,
+        limit: usize,
+    ) -> Result<Vec<Hit>> {
+        self.inner
+            .keyword_search(index, query, filters, limit)
+            .await
+    }
+    async fn vector_search(
+        &self,
+        index: &IndexMetadata,
+        vector: &[f32],
+        filters: &Filters,
+        limit: usize,
+    ) -> Result<Vec<Hit>> {
+        self.inner
+            .vector_search(index, vector, filters, limit)
+            .await
+    }
+}
+
+#[tokio::test]
+async fn looking_up_an_unknown_index_does_not_block_the_known_ones() {
+    let index = Arc::new(HangingIndex::default());
+    let engine = Engine::new(
+        Arc::<HangingIndex>::clone(&index),
+        Arc::new(FakeEmbedder("m1")),
+        None,
+        Options::default(),
+    );
+    engine.create_index("shop", definition()).await.unwrap();
+    index.hang.store(true, std::sync::atomic::Ordering::SeqCst);
+    let request = SearchRequest::new("heater");
+    let wait = std::time::Duration::from_millis(500);
+    tokio::select! {
+        biased;
+        _ = engine.search("unknown", &request) => panic!("the lookup hangs"),
+        known = tokio::time::timeout(wait, engine.search("shop", &request)) => {
+            assert!(known.is_ok(), "a cached index answers during the lookup");
+        }
+    }
 }

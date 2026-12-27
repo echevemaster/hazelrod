@@ -2,7 +2,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
 use serde_json::Value;
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::document::{PreparedDocument, embed_text, extract, prepare};
 use crate::fusion::rrf;
@@ -41,7 +41,11 @@ pub struct Engine {
     embedder: Arc<dyn Embedder>,
     reranker: Option<Arc<dyn Reranker>>,
     options: Options,
+    /// Never locked while waiting for a backend, so that one slow lookup
+    /// cannot stop requests to other indexes.
     known: RwLock<HashMap<String, Arc<IndexMetadata>>>,
+    /// Held while an index is created, deleted or looked up for `known`.
+    changes: Mutex<()>,
 }
 
 impl std::fmt::Debug for Engine {
@@ -65,7 +69,13 @@ impl Engine {
             reranker,
             options,
             known: RwLock::default(),
+            changes: Mutex::default(),
         }
+    }
+
+    /// Whether searches may ask for reranking.
+    pub fn can_rerank(&self) -> bool {
+        self.reranker.is_some()
     }
 
     pub async fn list_indexes(&self) -> Result<Vec<IndexMetadata>> {
@@ -77,8 +87,7 @@ impl Engine {
     pub async fn create_index(&self, name: &str, definition: Definition) -> Result<bool> {
         validate_name("index", name)?;
         definition.validate()?;
-        // Held to the end so that concurrent creations cannot interleave.
-        let mut known = self.known.write().await;
+        let _changes = self.changes.lock().await;
         let wanted = IndexMetadata {
             name: name.into(),
             definition,
@@ -96,17 +105,20 @@ impl Engine {
             Some(_) => {}
             None => self.index.create(&wanted).await?,
         }
-        known.insert(name.into(), Arc::new(wanted));
+        self.known
+            .write()
+            .await
+            .insert(name.into(), Arc::new(wanted));
         Ok(created)
     }
 
     pub async fn delete_index(&self, name: &str) -> Result<()> {
-        let mut known = self.known.write().await;
+        let _changes = self.changes.lock().await;
         let existing = self
             .find(name)
             .await?
             .ok_or_else(|| Error::IndexNotFound(name.into()))?;
-        known.remove(name);
+        self.known.write().await.remove(name);
         self.index.delete(&existing).await
     }
 
@@ -143,6 +155,12 @@ impl Engine {
             ));
         }
         self.ensure_same_model(&index).await?;
+        // Embedding takes long enough for the index to be replaced meanwhile.
+        if self.metadata(name).await? != index {
+            return Err(Error::Conflict(format!(
+                "index `{name}` was recreated while these documents were processed: send them again"
+            )));
+        }
         let batch: Vec<_> = prepared.into_iter().zip(vectors).collect();
         self.index.upsert(&index, &batch).await?;
         Ok(batch.len())
@@ -198,13 +216,20 @@ impl Engine {
         if let Some(index) = self.known.read().await.get(name) {
             return Ok(Arc::clone(index));
         }
-        let mut known = self.known.write().await;
+        let _changes = self.changes.lock().await;
+        // Another request may have found it while this one waited.
+        if let Some(index) = self.known.read().await.get(name) {
+            return Ok(Arc::clone(index));
+        }
         let index = self
             .find(name)
             .await?
             .ok_or_else(|| Error::IndexNotFound(name.into()))?;
         let index = Arc::new(index);
-        known.insert(name.into(), Arc::clone(&index));
+        self.known
+            .write()
+            .await
+            .insert(name.into(), Arc::clone(&index));
         Ok(index)
     }
 
