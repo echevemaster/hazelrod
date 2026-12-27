@@ -1,33 +1,78 @@
 # Hazelrod
 
-Self-hosted hybrid search (keyword + semantic) in Rust, using open models from
-Hugging Face.
+Self-hosted hybrid search, by keywords and by meaning, for any JSON catalog.
+Written in Rust, with open models from Hugging Face.
 
 A hazel rod is the forked branch dowsers use to look for water.
 
-> **Status:** design stage. There is no runnable code yet.
+> **Status:** early development (v0.1). The API may change.
 
-## Goals
+- **Runs anywhere.** Any cloud, a VPS or a laptop with Docker. No managed cloud
+  service is required.
+- **Takes your JSON as it is.** Declare where the searchable data lives, even
+  nested or in lists. Searches return your original documents.
+- **Hybrid.** Keyword and semantic results are merged; reranking is optional.
+- **Measurable.** `hazelrod eval` compares search modes with your own queries.
 
-- **Runs anywhere.** Any cloud, a plain VPS or a laptop. No managed cloud
-  service is ever required.
-- **Domain agnostic.** Catalogs are described in configuration, not in code.
-- **Open models.** Embedding and reranking models are replaceable.
-- **Measurable.** Search quality is evaluated with nDCG and recall.
+## Quick start
 
-## Planned for v0.1
+The default setup is sized for a server with 2 vCPU and 8 GB of memory.
 
-- Index documents from JSONL
-- Hybrid search with filters and facets
-- Optional reranking
-- HTTP API
-- Docker Compose deployment
-- Evaluation command
+```bash
+export HAZELROD_API_KEY=$(openssl rand -hex 32)
+export TEI_TAG=cpu-arm64-1.9   # only on ARM machines
+docker compose up -d
+```
 
-Out of scope for v0.1: admin UI, multi-tenancy, LLM-based classification.
+The first start downloads the embedding model (about 1.1 GB).
 
-See [docs/architecture.md](docs/architecture.md) for the design.
+**1. Declare the structure of your documents**
+
+```bash
+curl -X PUT http://127.0.0.1:7700/indexes/shop \
+  -H "Authorization: Bearer $HAZELROD_API_KEY" \
+  -H "Content-Type: application/json" \
+  --data @examples/definition.json
+```
+
+**2. Send documents**, one or a list, in the shape you already have:
+
+```bash
+curl -X POST http://127.0.0.1:7700/indexes/shop/documents \
+  -H "Authorization: Bearer $HAZELROD_API_KEY" \
+  -H "Content-Type: application/json" \
+  --data '[{"sku": "P-1", "info": {"name": "Estufa eléctrica"},
+            "brand": {"name": "Nordika"}, "variants": [{"price": 45900}]}]'
+```
+
+**3. Search**
+
+```bash
+curl -X POST http://127.0.0.1:7700/indexes/shop/search \
+  -H "Authorization: Bearer $HAZELROD_API_KEY" \
+  -H "Content-Type: application/json" \
+  --data '{"query": "algo para calentar el departamento",
+           "filters": {"price": {"lte": 70000}}, "size": 5}'
+```
+
+See [docs/api.md](docs/api.md) for every option and
+[docs/architecture.md](docs/architecture.md) for the design.
+
+## Before exposing it
+
+Ports are published on localhost only. Put a reverse proxy with TLS in front,
+and keep the API key on your server: whoever has it can also write and delete.
+
+## Development
+
+```bash
+cargo test --workspace                 # no services needed
+docker compose --profile rerank up -d manticore embedder reranker
+cargo test --workspace -- --ignored    # against the real services
+cargo clippy --workspace --all-targets -- -D warnings
+```
 
 ## License
 
-[Apache-2.0](LICENSE)
+[Apache-2.0](LICENSE). Manticore Search, which Hazelrod uses as a separate
+service, is licensed under GPL-3.0.

@@ -1,0 +1,12 @@
+{
+  "id_path": "sku",
+  "language": "spanish",
+  "fields": [
+    { "name": "title", "path": "info.name", "type": "text", "boost": 3, "embed": true },
+    { "name": "description", "path": "info.description", "type": "text", "embed": true },
+    { "name": "brand", "path": "brand.name", "type": "text", "facet": true, "embed": true },
+    { "name": "category", "path": "categories", "type": "keyword", "facet": true },
+    { "name": "price", "path": "variants.price", "type": "number" },
+    { "name": "in_stock", "type": "boolean", "facet": true }
+  ]
+}

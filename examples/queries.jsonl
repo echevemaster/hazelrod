@@ -1,0 +1,18 @@
+{"query": "estufas electricas", "relevant": {"P-001": 3, "P-002": 2}}
+{"query": "algo para calentar el departamento", "relevant": {"P-001": 3, "P-002": 3, "P-004": 2}}
+{"query": "no pasar calor en verano", "relevant": {"P-003": 3, "P-004": 3}}
+{"query": "LX-900", "relevant": {"P-007": 3}}
+{"query": "auriculares sonarte", "relevant": {"P-007": 3, "P-008": 3}}
+{"query": "regalo para alguien que escucha música", "relevant": {"P-007": 3, "P-008": 2, "P-009": 3}}
+{"query": "sillita para llevar al nene en el auto", "relevant": {"P-013": 3}}
+{"query": "para que el bebé coma sentado", "relevant": {"P-011": 3}}
+{"query": "hacer café en casa", "relevant": {"P-014": 3}}
+{"query": "conservar comida fría", "relevant": {"P-016": 3, "P-017": 3}}
+{"query": "calzado para salir a correr", "relevant": {"P-005": 3}}
+{"query": "computadora portátil", "relevant": {"P-010": 3}}
+{"query": "viajar en avión con equipaje de mano", "relevant": {"P-021": 3}}
+{"query": "agujerear la pared", "relevant": {"P-018": 3}}
+{"query": "dormir mejor del cuello", "relevant": {"P-024": 3}}
+{"query": "televisor grande", "relevant": {"P-022": 3}}
+{"query": "no quemarme en la playa", "relevant": {"P-023": 3}}
+{"query": "hervir agua para el mate", "relevant": {"P-015": 3}}

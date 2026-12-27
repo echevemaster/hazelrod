@@ -1,42 +1,40 @@
 # Architecture
 
-Status: draft. Nothing here is implemented yet.
-
 ## Portability rules
 
 1. The core never depends on a cloud provider SDK.
 2. Every required component can be self-hosted.
-3. Configuration comes from files and environment variables, not from a
-   provider-specific secret or parameter store.
-4. Provider integrations are optional adapters, disabled by default.
+3. Configuration comes from arguments and environment variables, not from a
+   provider-specific store.
+4. Provider integrations are optional adapters.
 
 ## Structure
 
-Hexagonal: the core defines ports, and adapters implement them.
+Hexagonal: `crates/core` defines ports, and adapters implement them.
 
-| Port | Responsibility |
+| Crate | Responsibility |
 |---|---|
-| `DocumentSource` | Reads the documents to index |
-| `Embedder` | Turns text into vectors |
-| `SearchIndex` | Stores documents; runs keyword and vector queries, filters and facets |
-| `Reranker` | Reorders the top candidates (optional) |
+| `core` | Index definitions, extraction from JSON, search, ranking, metrics |
+| `manticore` | `SearchIndex` on Manticore Search |
+| `tei` | `Embedder` and `Reranker` on Text Embeddings Inference |
+| `hazelrod` | HTTP API and commands |
 
 ## Query flow
 
-1. Embed the query.
-2. Run the keyword and vector searches concurrently.
-3. Merge both rankings with Reciprocal Rank Fusion (RRF).
-4. Rerank the top candidates, when enabled.
+1. Embed the query and search by meaning, while searching by keywords.
+2. Merge both rankings with Reciprocal Rank Fusion (RRF).
+3. Rerank the first candidates, when asked.
+4. Count facets over the candidates and return one page.
 
-## Index metadata
+## Decisions
 
-Vectors from different models are not comparable, so the index records the
-model, revision, dimension, pooling and prefixes used to build it. A mismatch
-with the running configuration is an error that requires a reindex.
-
-## Open decisions
-
-- **First `SearchIndex` adapter.** An embedded index keeps a small VPS viable
-  with no extra service to run. OpenSearch scales further but needs its own
-  JVM service.
-- **Default models.** Candidates still have to be tested.
+- **Manticore Search first.** With 20,000 documents and 768 dimensions it used
+  211 MB, against 1 GB for OpenSearch with a minimal heap. An adapter for
+  OpenSearch would suit deployments that need several nodes.
+- **`multilingual-e5-base` by default.** On a small CPU it was as accurate as
+  newer models of its size in a small Spanish sample, and much faster.
+- **Vectors are tied to their model.** Each index records model, revision,
+  dimension, pooling and prefixes. The running model is compared after every
+  embedding, and a difference is an error instead of a silent mix.
+- **Facets come from the candidates.** Semantic search has no natural cut-off,
+  so there is no exact set of matches to count.

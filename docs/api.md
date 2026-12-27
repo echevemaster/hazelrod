@@ -1,0 +1,91 @@
+# API
+
+Send the key as `Authorization: Bearer <key>`. Errors are JSON:
+`{"error": "...", "details": ["..."]}`, with `details` only for invalid
+documents.
+
+| Request | What it does |
+|---|---|
+| `GET /health` | Tells that the process is running; needs no key |
+| `GET /indexes` | Lists the indexes and how they were built |
+| `PUT /indexes/{name}` | Declares an index |
+| `DELETE /indexes/{name}` | Deletes an index and its documents |
+| `POST /indexes/{name}/documents` | Adds or replaces documents by id |
+| `POST /indexes/{name}/search` | Searches |
+
+## Declaring an index
+
+```json
+{
+  "id_path": "sku",
+  "language": "spanish",
+  "fields": [
+    { "name": "title", "path": "info.name", "type": "text", "boost": 3, "embed": true },
+    { "name": "price", "path": "variants.price", "type": "number" }
+  ]
+}
+```
+
+- `id_path`: where the unique id lives, a string or an integer. Default: `id`.
+- `language`: `spanish`, `english`, `portuguese`, `french`, `german`, `italian`
+  or `none` (default). Used for word endings and stop words.
+- `fields`:
+  - `name`: used in filters and facets; lowercase letters, digits and `_`.
+  - `path`: keys separated by dots. Lists are walked automatically, so
+    `variants.price` finds the price of every variant. Default: the name. Keys
+    that contain a dot cannot be reached.
+  - `type`: `text` (searched by keywords), `keyword` (exact values), `number`
+    or `boolean`.
+  - `boost`: weight in keyword search, 1 to 100. Default: 1.
+  - `embed`: include it in the text used for semantic search.
+  - `facet`: count its values in each response. Not available for numbers.
+
+At least one `text` field and one field with `embed` are required. Anything
+else in your documents is stored and returned, but not searched.
+
+Declaring the same index again changes nothing. To change the definition or the
+embedding model, delete the index and send the documents again.
+
+## Sending documents
+
+The body is one document or a list, up to 32 MB. Either every document is valid
+or none is written, and the response lists each problem. The request returns once
+the documents can be searched; embedding is the slow part, so send batches of a
+few hundred. For large files run `hazelrod import <index> <file.jsonl>`.
+
+## Searching
+
+```json
+{
+  "query": "estufa",
+  "mode": "hybrid",
+  "filters": {
+    "brand": ["Nordika", "Brisal"],
+    "price": { "gte": 10000, "lte": 70000 }
+  },
+  "rerank": false,
+  "from": 0,
+  "size": 10
+}
+```
+
+- `mode`: `hybrid` (default), `keyword` or `semantic`.
+- `filters`: a list matches any of its values; `gte` and `lte` limit numbers.
+  Filters on different fields must all match. A document with several values
+  matches when any of them does.
+- `rerank`: needs a reranker. It is slower and does not always improve results:
+  measure it with `hazelrod eval` first.
+
+`candidates` in the response is how many results were considered, not how many
+documents match. Facets are counted over those candidates, and `from + size`
+cannot go beyond them (100 for each search by default).
+
+## Settings
+
+Run `hazelrod --help` and `hazelrod serve --help`. Every setting is also an
+environment variable. To use another embedding model, change it in
+`compose.yml` and set `HAZELROD_QUERY_PREFIX` and `HAZELROD_PASSAGE_PREFIX` to
+the text that model expects.
+
+Run a single `hazelrod serve` per Manticore: index definitions are kept in
+memory.
