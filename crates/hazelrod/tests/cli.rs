@@ -32,6 +32,43 @@ fn a_short_api_key_is_refused() {
 }
 
 #[test]
+fn a_key_that_no_request_could_send_is_refused() {
+    let key = "contraseña-muy-larga";
+    let main = ("HAZELROD_API_KEY", "main-key-16-char");
+    for settings in [
+        vec![("HAZELROD_API_KEY", key)],
+        vec![main, ("HAZELROD_SEARCH_KEY", key)],
+    ] {
+        let message = serve(&settings);
+        let (name, _) = settings[settings.len() - 1];
+        let expected = format!("{name} can only have unaccented letters");
+        assert!(message.contains(&expected), "{message}");
+        assert!(!message.contains(key), "{message}");
+    }
+    let message = serve_with_key("a key with spaces");
+    assert!(message.contains("listening on"), "{message}");
+}
+
+#[test]
+fn a_failed_import_says_where_it_stopped() {
+    let file = std::env::temp_dir().join(format!("hazelrod-import-{}.jsonl", std::process::id()));
+    std::fs::write(&file, "\n{\"id\": 1}\n").expect("the file can be written");
+    let output = Command::new(env!("CARGO_BIN_EXE_hazelrod"))
+        .arg("import")
+        .arg("shop")
+        .arg(&file)
+        .env("HAZELROD_INDEX_URL", "http://127.0.0.1:1")
+        .output()
+        .expect("the program runs");
+    std::fs::remove_file(&file).expect("the file can be removed");
+    let message = String::from_utf8(output.stderr).expect("messages are text");
+    assert!(!output.status.success(), "{message}");
+    assert!(message.contains("0 documents indexed"), "{message}");
+    assert!(message.contains("batch starting at line 2"), "{message}");
+    assert!(message.contains("may be partly stored"), "{message}");
+}
+
+#[test]
 fn a_search_key_must_be_long_different_and_come_with_the_main_key() {
     let main = ("HAZELROD_API_KEY", "main-key-16-char");
     let search = |key| ("HAZELROD_SEARCH_KEY", key);

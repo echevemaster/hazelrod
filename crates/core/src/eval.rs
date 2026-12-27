@@ -5,7 +5,10 @@ pub type Judgments = HashMap<String, f64>;
 
 /// Normalized Discounted Cumulative Gain with exponential gain.
 pub fn ndcg(ranked: &[String], judgments: &Judgments, k: usize) -> f64 {
-    let gain = |grade: f64| 2f64.powf(grade.max(0.0)) - 1.0;
+    // Every gain is divided by 2^highest, which does not change the result and
+    // keeps large grades from overflowing.
+    let highest = judgments.values().copied().fold(0.0, f64::max);
+    let gain = |grade: f64| 2f64.powf(grade.max(0.0) - highest) - 2f64.powf(-highest);
     let dcg = |grades: &mut dyn Iterator<Item = f64>| -> f64 {
         (1_u32..)
             .zip(grades.take(k))

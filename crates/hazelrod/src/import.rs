@@ -44,7 +44,13 @@ pub(crate) async fn run(engine: &Engine, index: &str, path: &Path, batch: usize)
                 problems.join("\n")
             ),
             Err(error) => {
-                return Err(error).with_context(|| format!("{total} documents indexed"));
+                return Err(error).with_context(|| {
+                    format!(
+                        "{total} documents indexed; the batch starting at line {first} failed and \
+                         may be partly stored. Importing the file again is safe: documents with \
+                         the same id are replaced"
+                    )
+                });
             }
         };
         tracing::info!(total, "indexed");

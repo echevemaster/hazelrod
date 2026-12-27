@@ -141,6 +141,12 @@ fn keys(admin: Option<Secret>, search: Option<Secret>) -> Result<Option<Keys>> {
             "{name} must have at least {MIN_KEY_LENGTH} characters, for example the output of \
              `openssl rand -hex 32`"
         );
+        // Others are not valid in a request, so the key would never work.
+        ensure!(
+            key.as_ref()
+                .is_none_or(|key| key.chars().all(|c| matches!(c, ' '..='~'))),
+            "{name} can only have unaccented letters, digits, spaces and common symbols"
+        );
     }
     ensure!(
         admin.is_some() || search.is_none(),

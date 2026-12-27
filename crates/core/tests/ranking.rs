@@ -41,6 +41,14 @@ fn ndcg_matches_a_hand_computed_value() {
 }
 
 #[test]
+fn ndcg_works_with_very_large_grades() {
+    let judged = Judgments::from([("a".into(), 5000.0), ("b".into(), 4999.0)]);
+    assert_eq!(ndcg(&ids(&["a", "b"]), &judged, 10), 1.0);
+    let expected = (0.5 + 1.0 / 3f64.log2()) / (1.0 + 0.5 / 3f64.log2());
+    assert!((ndcg(&ids(&["b", "a"]), &judged, 10) - expected).abs() < 1e-12);
+}
+
+#[test]
 fn recall_ignores_documents_judged_irrelevant() {
     let judged = Judgments::from([("a".into(), 1.0), ("b".into(), 2.0), ("c".into(), 0.0)]);
     assert_eq!(recall(&ids(&["a", "c", "b"]), &judged, 2), 0.5);

@@ -13,7 +13,7 @@ import sys
 
 def lines(path):
     with open(path, encoding="utf-8") as file:
-        return [json.loads(line) for line in file]
+        return [json.loads(line) for line in file if line.strip()]
 
 
 def interval(differences, rounds=10_000):

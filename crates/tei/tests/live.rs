@@ -1,5 +1,5 @@
-//! Needs the model servers: `docker compose --profile rerank up -d`, then
-//! `cargo test -- --ignored`.
+//! Needs the model servers: follow "Development" in the README, then
+//! `cargo test -p hazelrod-tei -- --ignored`.
 
 use hazelrod_core::ports::{Embedder, Reranker};
 use hazelrod_tei::{Prefixes, TeiEmbedder, TeiReranker};

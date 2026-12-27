@@ -15,9 +15,12 @@ not included here.
 
 3. Declare an index with `definition.json`, and import `products.jsonl` as
    described in [docs/api.md](../../docs/api.md).
-4. Evaluate once for each reranker. The index does not change between them:
+4. Evaluate once for each reranker. The index does not change between them.
+   `hazelrod` runs outside Compose here, so start the services as described in
+   "Development" in the [README](../../README.md), which opens their ports:
 
    ```bash
+   export HAZELROD_RERANKER_URL=http://127.0.0.1:8082
    hazelrod eval esci data/esci/300/queries.jsonl --details mmarco.jsonl
    ```
 

@@ -130,6 +130,10 @@ impl Embedder for TeiEmbedder {
             *dimension
         } else {
             let dimension = self.embed_query("dimension").await?.len();
+            let now = self.server.info().await?;
+            if (&now.model_id, &now.model_sha) != (&key.0, &key.1) {
+                return Err(Error::backend(self.server.name, "is changing its model"));
+            }
             dimensions.insert(key, dimension);
             dimension
         };
