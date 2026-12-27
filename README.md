@@ -83,6 +83,20 @@ cargo test --workspace -- --ignored    # against the real services
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+### Releasing
+
+1. In a pull request, change `version` in `Cargo.toml` and run `cargo check` to
+   update `Cargo.lock`.
+2. Once merged, tag that commit of `main` with the same version:
+
+   ```bash
+   git switch main && git pull
+   git tag v0.2.0 && git push origin v0.2.0
+   ```
+
+GitHub runs the checks, publishes the image for x86 and ARM in
+`ghcr.io/echevemaster/hazelrod`, and creates the release.
+
 ## License
 
 [Apache-2.0](LICENSE). Manticore Search, which Hazelrod uses as a separate
