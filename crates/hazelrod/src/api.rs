@@ -1,10 +1,11 @@
 //! HTTP API.
 
 use std::net::SocketAddr;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{ConnectInfo, DefaultBodyLimit, Path, Request, State};
+use axum::extract::{ConnectInfo, DefaultBodyLimit, FromRequest as _, Path, Request, State};
 use axum::http::{StatusCode, header};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
@@ -17,6 +18,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::sync::Semaphore;
+use tokio::time::{Instant, timeout};
 
 /// Limit for searches and index definitions.
 const MAX_BODY_BYTES: usize = 64 * 1024;
@@ -27,6 +29,14 @@ const MAX_PARSED_BYTES: usize = 64 * 1024 * 1024;
 /// Writes processed at once; the others wait before their body is read. Two
 /// of the largest ones fit in the memory that `compose.yml` allows.
 const MAX_WRITES: usize = 2;
+/// Longest wait for a turn to write.
+const TURN_WAIT: Duration = Duration::from_secs(60);
+/// Longest upload, so that stalled clients give their turn back.
+const UPLOAD_WAIT: Duration = Duration::from_secs(30);
+/// Rejected keys are logged at most this often, and long paths are cut, so
+/// that they cannot push other events out of a log of limited size.
+const REJECTION_LOG_INTERVAL: Duration = Duration::from_secs(10);
+const MAX_LOGGED_PATH: usize = 100;
 
 /// Digest of the key that clients must send. Comparing digests keeps the
 /// timing of a wrong guess unrelated to the real key.
@@ -42,6 +52,46 @@ impl std::fmt::Debug for ApiKey {
 impl ApiKey {
     pub fn new(key: &str) -> Self {
         Self(Sha256::digest(key.as_bytes()).into())
+    }
+}
+
+#[derive(Default)]
+struct Rejections {
+    logged: Option<Instant>,
+    /// Rejections since then.
+    unlogged: u64,
+}
+
+struct Access {
+    key: Option<ApiKey>,
+    rejections: Mutex<Rejections>,
+}
+
+impl Access {
+    fn log_rejection(&self, request: &Request) {
+        let mut rejections = self
+            .rejections
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        let recent = |logged: Instant| logged.elapsed() < REJECTION_LOG_INTERVAL;
+        if rejections.logged.is_some_and(recent) {
+            rejections.unlogged += 1;
+            return;
+        }
+        // Behind a proxy or Docker this is their address, not the client's.
+        let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+        let path: String = request.uri().path().chars().take(MAX_LOGGED_PATH).collect();
+        tracing::warn!(
+            method = %request.method(),
+            path,
+            peer = peer.map(|peer| peer.0.to_string()),
+            unlogged = rejections.unlogged,
+            "missing or wrong API key"
+        );
+        *rejections = Rejections {
+            logged: Some(Instant::now()),
+            unlogged: 0,
+        };
     }
 }
 
@@ -86,6 +136,10 @@ type ApiResult<T> = Result<T, ApiError>;
 type Body<T> = Result<Json<T>, JsonRejection>;
 
 pub fn router(engine: Arc<Engine>, key: Option<ApiKey>) -> Router {
+    let access = Arc::new(Access {
+        key,
+        rejections: Mutex::default(),
+    });
     let writes = Arc::new(Semaphore::new(MAX_WRITES));
     let index_documents = post(index_documents)
         .layer(DefaultBodyLimit::max(MAX_DOCUMENTS_BYTES))
@@ -95,31 +149,27 @@ pub fn router(engine: Arc<Engine>, key: Option<ApiKey>) -> Router {
         .route("/indexes/{name}", put(create_index).delete(delete_index))
         .route("/indexes/{name}/documents", index_documents)
         .route("/indexes/{name}/search", post(search))
-        .layer(from_fn_with_state(key, authorize))
+        .layer(from_fn_with_state(access, authorize))
         .route("/health", get(async || Json(json!({"status": "ok"}))))
         .layer(DefaultBodyLimit::max(MAX_BODY_BYTES))
         .with_state(engine)
 }
 
-async fn authorize(State(key): State<Option<ApiKey>>, request: Request, next: Next) -> Response {
+async fn authorize(State(access): State<Arc<Access>>, request: Request, next: Next) -> Response {
     let sent = request
         .headers()
         .get(header::AUTHORIZATION)
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.strip_prefix("Bearer "))
         .map(ApiKey::new);
-    let allowed = key.is_none_or(|key| sent.is_some_and(|sent| sent.0 == key.0));
+    let allowed = access
+        .key
+        .as_ref()
+        .is_none_or(|key| sent.is_some_and(|sent| sent.0 == key.0));
     if allowed {
         return next.run(request).await;
     }
-    // Behind a proxy or Docker this is their address, not the client's.
-    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
-    tracing::warn!(
-        method = %request.method(),
-        path = request.uri().path(),
-        peer = peer.map(|peer| peer.0.to_string()),
-        "missing or wrong API key"
-    );
+    access.log_rejection(&request);
     ApiError(
         StatusCode::UNAUTHORIZED,
         json!({"error": "send the API key as `Authorization: Bearer <key>`"}),
@@ -132,8 +182,11 @@ async fn take_turns(
     request: Request,
     next: Next,
 ) -> Response {
-    // Only fails when the semaphore is closed, which never happens.
-    let _turn = writes.acquire().await.ok();
+    let Ok(_turn) = timeout(TURN_WAIT, writes.acquire()).await else {
+        let error = json!({"error": "too many writes at once: try again later"});
+        let answer = ApiError(StatusCode::SERVICE_UNAVAILABLE, error);
+        return ([(header::RETRY_AFTER, "30")], answer).into_response();
+    };
     next.run(request).await
 }
 
@@ -194,8 +247,13 @@ async fn delete_index(
 async fn index_documents(
     State(engine): State<Arc<Engine>>,
     Path(name): Path<String>,
-    body: Body<Box<RawValue>>,
+    request: Request,
 ) -> ApiResult<Json<Value>> {
+    let upload = Json::<Box<RawValue>>::from_request(request, &());
+    let Ok(body) = timeout(UPLOAD_WAIT, upload).await else {
+        let error = json!({"error": "the upload took too long: send smaller batches"});
+        return Err(ApiError(StatusCode::REQUEST_TIMEOUT, error));
+    };
     let too_large = |message: String| {
         let error = json!({"error": format!("{message}: send smaller batches")});
         Err(ApiError(StatusCode::PAYLOAD_TOO_LARGE, error))
@@ -214,7 +272,11 @@ async fn index_documents(
     if documents.len() > MAX_DOCUMENTS {
         return too_large(format!("more than {MAX_DOCUMENTS} documents"));
     }
-    let indexed = engine.index_documents(&name, documents).await?;
+    let count = documents.len();
+    let indexed = engine
+        .index_documents(&name, documents)
+        .await
+        .inspect_err(|_| tracing::warn!(index = name, count, "write failed"))?;
     tracing::info!(index = name, count = indexed, "documents indexed");
     Ok(Json(json!({"indexed": indexed})))
 }

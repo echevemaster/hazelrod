@@ -5,7 +5,10 @@ Send the key as `Authorization: Bearer <key>`. Errors are JSON:
 documents. The key needs at least 16 characters.
 
 The log records index creations and deletions, writes, and requests with a wrong
-key, never the key itself.
+key (one every 10 seconds at most, with a count of the others), never the key
+itself.
+
+Searches and index definitions can take up to 64 KB.
 
 | Request | What it does |
 |---|---|
@@ -96,6 +99,10 @@ few hundred.
 
 If a service fails during a large write (`502`), some documents may already be
 stored. Send the whole request again: documents with the same id are replaced.
+
+Two writes are processed at once and the others wait. One that waits for more
+than a minute fails with `503`: send it again later. An upload that takes more
+than 30 seconds fails with `408`.
 
 For large files, with one document per line, use the import command:
 

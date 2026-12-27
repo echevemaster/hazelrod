@@ -149,7 +149,8 @@ impl Cli {
             Command::Serve { listen, api_key } => {
                 let key = non_empty(api_key);
                 ensure!(
-                    key.as_ref().is_none_or(|key| key.len() >= MIN_KEY_LENGTH),
+                    key.as_ref()
+                        .is_none_or(|key| key.chars().count() >= MIN_KEY_LENGTH),
                     "the API key must have at least {MIN_KEY_LENGTH} characters, for example the \
                      output of `openssl rand -hex 32`"
                 );

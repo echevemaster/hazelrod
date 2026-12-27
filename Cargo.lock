@@ -442,6 +442,7 @@ dependencies = [
  "async-trait",
  "axum",
  "clap",
+ "futures-util",
  "hazelrod-core",
  "hazelrod-manticore",
  "hazelrod-tei",

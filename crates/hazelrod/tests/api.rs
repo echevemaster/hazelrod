@@ -33,6 +33,9 @@ impl Embedder for StubEmbedder {
         Err(Error::backend("embedder", "secret internal address"))
     }
     async fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        if texts.iter().any(|text| text == "never ends") {
+            std::future::pending::<()>().await;
+        }
         Ok(vec![vec![1.0]; texts.len()])
     }
 }
@@ -355,7 +358,10 @@ async fn changes_and_rejected_keys_are_logged_without_the_key() {
     let one = json!({"sku": 1, "info": {"name": "Estufa"}}).to_string();
     send(&app, "PUT", "/indexes/audited", key, &definition()).await;
     send(&app, "POST", "/indexes/audited/documents", key, &one).await;
-    send(&app, "DELETE", "/indexes/audited", Some("a-wrong-key"), "").await;
+    let endless = format!("/indexes/audited/{}", "x".repeat(5000));
+    for path in ["/indexes/audited", &endless, &endless] {
+        send(&app, "DELETE", path, Some("a-wrong-key"), "").await;
+    }
     send(&app, "DELETE", "/indexes/audited", key, "").await;
 
     let log = String::from_utf8(log.0.lock().unwrap().clone()).unwrap();
@@ -377,4 +383,60 @@ async fn changes_and_rejected_keys_are_logged_without_the_key() {
         );
     }
     assert!(!log.contains("-key"), "keys stay out of the log: {log}");
+}
+
+fn upload(body: Body) -> Request<Body> {
+    Request::post("/indexes/shop/documents")
+        .header("Content-Type", "application/json")
+        .body(body)
+        .unwrap()
+}
+
+// Time is simulated in these tests: it jumps ahead when nothing can advance.
+
+#[tokio::test(start_paused = true)]
+async fn stalled_uploads_only_delay_other_writes() {
+    let app = app(None);
+    send(&app, "PUT", "/indexes/shop", None, &definition()).await;
+    let stalled = || {
+        let body = futures_util::stream::pending::<std::io::Result<Vec<u8>>>();
+        app.clone().oneshot(upload(Body::from_stream(body)))
+    };
+    let write = async {
+        tokio::task::yield_now().await;
+        let start = tokio::time::Instant::now();
+        let one = json!({"sku": 1, "info": {"name": "Estufa"}}).to_string();
+        let (status, _) = send(&app, "POST", "/indexes/shop/documents", None, &one).await;
+        (status, start.elapsed().as_secs())
+    };
+    let all = async { tokio::join!(stalled(), stalled(), write) };
+    let limit = std::time::Duration::from_secs(600);
+    let all = tokio::time::timeout(limit, all).await;
+    let (first, second, (status, waited)) = all.expect("stalled uploads are cut off");
+    assert_eq!(first.unwrap().status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(second.unwrap().status(), StatusCode::REQUEST_TIMEOUT);
+    assert_eq!(status, StatusCode::OK);
+    assert!((1..60).contains(&waited), "waited {waited} s for its turn");
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_write_that_waits_too_long_is_told_to_come_back() {
+    let app = app(None);
+    send(&app, "PUT", "/indexes/shop", None, &definition()).await;
+    let slow = json!({"sku": 1, "info": {"name": "never ends"}}).to_string();
+    let slow = || app.clone().oneshot(upload(Body::from(slow.clone())));
+    let third = async {
+        tokio::task::yield_now().await;
+        app.clone().oneshot(upload(Body::from("{}"))).await.unwrap()
+    };
+    tokio::select! {
+        biased;
+        _ = slow() => panic!("this write never ends"),
+        _ = slow() => panic!("this write never ends"),
+        response = third => {
+            assert_eq!(response.status(), StatusCode::SERVICE_UNAVAILABLE);
+            assert!(response.headers().contains_key("Retry-After"));
+        }
+        () = tokio::time::sleep(std::time::Duration::from_secs(600)) => panic!("no answer"),
+    }
 }
