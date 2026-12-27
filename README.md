@@ -1,5 +1,8 @@
 # Hazelrod
 
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
+[![Rust 1.88 or newer](https://img.shields.io/badge/rust-1.88%2B-orange?logo=rust)](Cargo.toml)
+
 Self-hosted hybrid search, by keywords and by meaning, for any JSON catalog.
 Written in Rust, with open models from Hugging Face.
 
