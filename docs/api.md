@@ -7,8 +7,8 @@ documents.
 There are two keys, of at least 16 characters each:
 
 - `HAZELROD_API_KEY` allows everything.
-- `HAZELROD_SEARCH_KEY`, optional, only allows searching. Anything else fails
-  with `403`. Give this one to applications that only search.
+- `HAZELROD_SEARCH_KEY`, optional, only allows searching. Other operations
+  fail with `403`. Give this one to applications that only search.
 
 Searches return whole documents, including the fields you did not declare. Do
 not index data that whoever has the search key should not see.

@@ -1,5 +1,8 @@
 use std::process::Command;
 
+use clap::Parser as _;
+use hazelrod::cli::Cli;
+
 fn serve_with_key(key: &str) -> String {
     serve(&[("HAZELROD_API_KEY", key)])
 }
@@ -35,6 +38,8 @@ fn a_search_key_must_be_long_different_and_come_with_the_main_key() {
     for (settings, expected) in [
         (vec![main, search("short")], "at least 16 characters"),
         (vec![main, search(main.1)], "must be different"),
+        // HTTP ignores spaces around a key, so they do not make it different.
+        (vec![main, search("main-key-16-char ")], "must be different"),
         (vec![search("search-key-16-ch")], "HAZELROD_API_KEY"),
         // Compose passes unset variables as empty text.
         (vec![main, search("")], "listening on"),
@@ -43,4 +48,18 @@ fn a_search_key_must_be_long_different_and_come_with_the_main_key() {
         let message = serve(&settings);
         assert!(message.contains(expected), "{settings:?}: {message}");
     }
+}
+
+#[test]
+fn settings_can_be_printed_without_revealing_the_keys() {
+    let arguments = [
+        "hazelrod",
+        "serve",
+        "--api-key",
+        "main-key",
+        "--search-key",
+        "other-key",
+    ];
+    let printed = format!("{:?}", Cli::parse_from(arguments));
+    assert!(!printed.contains("-key"), "{printed}");
 }

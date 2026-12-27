@@ -74,10 +74,10 @@ enum Command {
         /// Key clients send as `Authorization: Bearer <key>`; required unless
         /// listening on localhost
         #[arg(long, env = "HAZELROD_API_KEY", hide_env_values = true)]
-        api_key: Option<String>,
+        api_key: Option<Secret>,
         /// Key that can only search, for applications that must not write
         #[arg(long, env = "HAZELROD_SEARCH_KEY", hide_env_values = true)]
-        search_key: Option<String>,
+        search_key: Option<Secret>,
     },
     /// Index a file with one JSON document per line
     Import {
@@ -100,6 +100,22 @@ enum Command {
     },
 }
 
+/// A key that is never printed. Spaces around it are dropped, as HTTP does.
+#[derive(Clone)]
+struct Secret(String);
+
+impl std::fmt::Debug for Secret {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("Secret(..)")
+    }
+}
+
+impl From<&str> for Secret {
+    fn from(text: &str) -> Self {
+        Self(text.trim().to_owned())
+    }
+}
+
 /// Shorter keys could be guessed.
 const MIN_KEY_LENGTH: usize = 16;
 
@@ -108,7 +124,9 @@ fn non_empty(value: Option<String>) -> Option<String> {
     value.filter(|text| !text.trim().is_empty())
 }
 
-fn keys(admin: Option<String>, search: Option<String>) -> Result<Option<Keys>> {
+fn keys(admin: Option<Secret>, search: Option<Secret>) -> Result<Option<Keys>> {
+    let text = |key: Option<Secret>| non_empty(key.map(|key| key.0));
+    let (admin, search) = (text(admin), text(search));
     for key in admin.iter().chain(&search) {
         ensure!(
             key.chars().count() >= MIN_KEY_LENGTH,
@@ -176,7 +194,7 @@ impl Cli {
                 api_key,
                 search_key,
             } => {
-                let keys = keys(non_empty(api_key), non_empty(search_key))?;
+                let keys = keys(api_key, search_key)?;
                 ensure!(
                     keys.is_some() || listen.ip().is_loopback(),
                     "set HAZELROD_API_KEY to listen on {listen}: anyone could write to the indexes"
