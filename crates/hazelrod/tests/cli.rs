@@ -36,11 +36,17 @@ fn a_search_key_must_be_long_different_and_come_with_the_main_key() {
     let main = ("HAZELROD_API_KEY", "main-key-16-char");
     let search = |key| ("HAZELROD_SEARCH_KEY", key);
     for (settings, expected) in [
-        (vec![main, search("short")], "at least 16 characters"),
+        (
+            vec![main, search("short")],
+            "HAZELROD_SEARCH_KEY must have at least 16",
+        ),
         (vec![main, search(main.1)], "must be different"),
         // HTTP ignores spaces around a key, so they do not make it different.
         (vec![main, search("main-key-16-char ")], "must be different"),
-        (vec![search("search-key-16-ch")], "HAZELROD_API_KEY"),
+        (
+            vec![search("search-key-16-ch")],
+            "needs HAZELROD_API_KEY too",
+        ),
         // Compose passes unset variables as empty text.
         (vec![main, search("")], "listening on"),
         (vec![main, search("search-key-16-ch")], "listening on"),

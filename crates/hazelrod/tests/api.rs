@@ -476,7 +476,8 @@ async fn the_search_key_can_only_search() {
         assert!(answer["error"].is_string(), "{answer}");
     }
     let search = "/indexes/shop/search";
-    for key in ["search", "admin"] {
+    // Configured keys are trimmed, so a space sent before one is ignored.
+    for key in ["search", "admin", " admin"] {
         let (status, found) = send(&app, "POST", search, Some(key), &query).await;
         assert_eq!(status, StatusCode::OK, "{key}");
         assert_eq!(found["hits"][0]["id"], "1", "nothing was deleted");

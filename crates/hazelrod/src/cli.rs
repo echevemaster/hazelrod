@@ -100,7 +100,7 @@ enum Command {
     },
 }
 
-/// A key that is never printed. Spaces around it are dropped, as HTTP does.
+/// A key that is never printed. Spaces around it are dropped, as in requests.
 #[derive(Clone)]
 struct Secret(String);
 
@@ -127,10 +127,14 @@ fn non_empty(value: Option<String>) -> Option<String> {
 fn keys(admin: Option<Secret>, search: Option<Secret>) -> Result<Option<Keys>> {
     let text = |key: Option<Secret>| non_empty(key.map(|key| key.0));
     let (admin, search) = (text(admin), text(search));
-    for key in admin.iter().chain(&search) {
+    for (name, key) in [
+        ("HAZELROD_API_KEY", &admin),
+        ("HAZELROD_SEARCH_KEY", &search),
+    ] {
         ensure!(
-            key.chars().count() >= MIN_KEY_LENGTH,
-            "API keys must have at least {MIN_KEY_LENGTH} characters, for example the output of \
+            key.as_ref()
+                .is_none_or(|key| key.chars().count() >= MIN_KEY_LENGTH),
+            "{name} must have at least {MIN_KEY_LENGTH} characters, for example the output of \
              `openssl rand -hex 32`"
         );
     }

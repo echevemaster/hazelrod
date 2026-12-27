@@ -186,7 +186,7 @@ impl Access {
             .get(header::AUTHORIZATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|value| value.strip_prefix("Bearer "))
-            .map(ApiKey::new)?;
+            .map(|key| ApiKey::new(key.trim()))?;
         if sent.0 == keys.admin.0 {
             return Some(Permission::Everything);
         }
