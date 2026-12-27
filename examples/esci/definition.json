@@ -1,0 +1,9 @@
+{
+  "id_path": "id",
+  "language": "spanish",
+  "fields": [
+    { "name": "title", "type": "text", "boost": 3, "embed": true },
+    { "name": "description", "type": "text", "embed": true },
+    { "name": "brand", "type": "text", "embed": true }
+  ]
+}
