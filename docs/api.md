@@ -108,7 +108,7 @@ The body is one document or a list of up to 1000, and at most 16 MB. Requests
 with more, or with an excessive number of values, fail with `413`. If any document is invalid,
 none is written, and the response lists each problem. Each document can take up
 to 256 KB as JSON, because a search holds many of them at once. A search over
-documents of that size needs about 100 MB: if yours are close to it, lower
+documents of that size can need 200 MB: if yours are close to it, lower
 `HAZELROD_CANDIDATES` or give Hazelrod more memory. The request returns once
 the documents can be searched; embedding is the slow part, so send batches of a
 few hundred.
