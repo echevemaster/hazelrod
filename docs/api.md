@@ -15,16 +15,41 @@ documents.
 
 ## Declaring an index
 
+The definition says where each piece of data lives in your documents. For
+documents like this one:
+
+```json
+{
+  "sku": "P-001",
+  "info": {
+    "name": "Estufa eléctrica halógena",
+    "description": "Calefacción rápida para ambientes medianos"
+  },
+  "brand": { "name": "Nordika" },
+  "categories": ["Climatización"],
+  "variants": [{ "price": 45900 }, { "price": 50490 }],
+  "in_stock": true
+}
+```
+
+the definition is ([examples/definition.json](../examples/definition.json)):
+
 ```json
 {
   "id_path": "sku",
   "language": "spanish",
   "fields": [
     { "name": "title", "path": "info.name", "type": "text", "boost": 3, "embed": true },
-    { "name": "price", "path": "variants.price", "type": "number" }
+    { "name": "description", "path": "info.description", "type": "text", "embed": true },
+    { "name": "brand", "path": "brand.name", "type": "text", "facet": true, "embed": true },
+    { "name": "category", "path": "categories", "type": "keyword", "facet": true },
+    { "name": "price", "path": "variants.price", "type": "number" },
+    { "name": "in_stock", "type": "boolean", "facet": true }
   ]
 }
 ```
+
+If your documents have another shape, change the paths, not the documents.
 
 - `id_path`: where the unique id lives, a string or an integer. Default: `id`.
 - `language`: `spanish`, `english`, `portuguese`, `french`, `german`, `italian`
@@ -34,11 +59,23 @@ documents.
   - `path`: keys separated by dots. Lists are walked automatically, so
     `variants.price` finds the price of every variant. Default: the name. Keys
     that contain a dot cannot be reached.
-  - `type`: `text` (searched by keywords), `keyword` (exact values), `number`
-    or `boolean`.
+  - `type`: `text`, `keyword`, `number` or `boolean`. Only `text` is searched by
+    keywords. Every type can be used in filters, which compare whole values.
   - `boost`: weight in keyword search, 1 to 100. Default: 1.
-  - `embed`: include it in the text used for semantic search.
+  - `embed`: include it in the text used for semantic search. Default: `false`.
   - `facet`: count its values in each response. Not available for numbers.
+
+Semantic search uses one vector per document, made from the values of its `embed`
+fields in the order they are declared. For the document above, the text is:
+
+```text
+Estufa eléctrica halógena
+Calefacción rápida para ambientes medianos
+Nordika
+```
+
+Choose fields that describe what the document is, such as names, descriptions,
+categories or materials. Prices, stock and codes add no meaning: use filters.
 
 At least one `text` field and one field with `embed` are required. Anything
 else in your documents is stored and returned, but not searched.
