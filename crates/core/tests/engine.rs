@@ -692,3 +692,46 @@ async fn results_keep_their_merged_order_without_the_reranker() {
         assert_eq!(response.hits, merged.hits);
     }
 }
+
+#[tokio::test]
+async fn documents_that_would_make_searches_too_heavy_are_rejected() {
+    let (index, engine) = filled().await;
+    let with = |id: u32, extra: Value| {
+        let mut document = product(id, "Mesa", &json!("Nordika"));
+        document["extra"] = extra;
+        document
+    };
+    let detailed = with(4, json!("x".repeat(400 * 1024)));
+    engine
+        .index_documents("shop", vec![detailed])
+        .await
+        .unwrap();
+
+    let long = with(5, json!("x".repeat(600 * 1024)));
+    // Short as text, but each object takes far more memory once parsed.
+    let nested = with(6, json!(vec![json!({}); 1000]));
+    let error = engine
+        .index_documents(
+            "shop",
+            vec![long, nested, product(7, "Silla", &json!("Brisal"))],
+        )
+        .await
+        .unwrap_err();
+    let Error::InvalidDocuments(problems) = error else {
+        panic!("{error}");
+    };
+    assert_eq!(problems.len(), 2, "{problems:?}");
+    assert!(
+        problems[0].contains("document 0: id `5`: too large"),
+        "{problems:?}"
+    );
+    assert!(
+        problems[1].contains("document 1: id `6`: too large"),
+        "{problems:?}"
+    );
+    assert_eq!(
+        index.documents.lock().unwrap().len(),
+        4,
+        "nothing else was written"
+    );
+}

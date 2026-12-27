@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use hazelrod_core::Error;
+use hazelrod_core::document::parsed_size;
 use hazelrod_core::engine::Engine;
 use hazelrod_core::model::{Definition, IndexMetadata, SearchRequest, SearchResponse};
 use serde_json::value::RawValue;
@@ -241,29 +242,6 @@ async fn take_turns(
         return ([(header::RETRY_AFTER, "30")], answer).into_response();
     };
     next.run(request).await
-}
-
-/// Estimates the memory that JSON takes once parsed, which can be 80 times its
-/// length: every object reserves room for several entries.
-fn parsed_size(json: &str) -> usize {
-    const OBJECT: usize = 700;
-    const ENTRY: usize = 150;
-    const VALUE: usize = 64;
-    let mut size = json.len();
-    let (mut in_text, mut escaped) = (false, false);
-    for byte in json.bytes() {
-        match byte {
-            _ if escaped => escaped = false,
-            b'\\' => escaped = true,
-            b'"' => in_text = !in_text,
-            _ if in_text => {}
-            b'{' => size += OBJECT,
-            b':' => size += ENTRY,
-            b',' | b'[' => size += VALUE,
-            _ => {}
-        }
-    }
-    size
 }
 
 async fn list_indexes(State(engine): State<Arc<Engine>>) -> ApiResult<Json<Vec<IndexMetadata>>> {

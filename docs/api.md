@@ -102,7 +102,9 @@ embedding model, delete the index and send the documents again.
 
 The body is one document or a list of up to 1000, and at most 16 MB. Requests
 with more, or with an excessive number of values, fail with `413`. If any document is invalid,
-none is written, and the response lists each problem. The request returns once
+none is written, and the response lists each problem. Each document can take up
+to 512 KB, counting the memory that its values need, because a search holds many
+of them at once. The request returns once
 the documents can be searched; embedding is the slow part, so send batches of a
 few hundred.
 

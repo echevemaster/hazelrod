@@ -46,10 +46,10 @@ async fn large_writes_are_split_without_losing_or_reordering_documents() {
             passage_prefix: String::new(),
         },
     };
-    let megabyte = "x".repeat(1_000_000);
-    let documents: Vec<_> = (0..20)
+    let filler = "x".repeat(400_000);
+    let documents: Vec<_> = (0..50)
         .map(|id| {
-            let source = json!({"id": id, "title": "t", "extra": megabyte});
+            let source = json!({"id": id, "title": "t", "extra": filler});
             (prepare(&index.definition, source).unwrap(), vec![1.0])
         })
         .collect();
@@ -67,6 +67,6 @@ async fn large_writes_are_split_without_losing_or_reordering_documents() {
         .map(|line| serde_json::from_str::<Value>(line).unwrap())
         .map(|action| action["replace"]["doc"]["hz_id"].as_str().unwrap().into())
         .collect();
-    let expected: Vec<String> = (0..20).map(|id| id.to_string()).collect();
+    let expected: Vec<String> = (0..50).map(|id| id.to_string()).collect();
     assert_eq!(written, expected);
 }
