@@ -1,0 +1,123 @@
+name: Release
+
+# Publishes a version when its tag, such as v0.1.0, is pushed.
+on:
+  push:
+    tags: ["v[0-9]*"]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/${{ github.repository }}
+  TAG: ${{ github.ref_name }}
+
+jobs:
+  version:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: The tag is the version in Cargo.toml
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 |
+            jq -r '.packages[] | select(.name == "hazelrod") | .version')
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::the tag is $TAG and Cargo.toml says $version"
+            exit 1
+          fi
+      - name: The tag is part of main
+        run: |
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
+            echo "::error::$TAG is not in main: merge it first"
+            exit 1
+          fi
+      - name: It was not released before
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$TAG" --json tagName; then
+            echo "::error::$TAG is already released: publish a new version"
+            exit 1
+          fi
+
+  checks:
+    needs: version
+    uses: ./.github/workflows/ci.yml
+
+  # Each image is built on a machine of its own architecture.
+  image:
+    needs: checks
+    strategy:
+      matrix:
+        include:
+          - { arch: amd64, runner: ubuntu-24.04 }
+          - { arch: arm64, runner: ubuntu-24.04-arm }
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          docker build --tag "$IMAGE:${TAG#v}-$ARCH" \
+            --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+            --label "org.opencontainers.image.version=${TAG#v}" \
+            --label "org.opencontainers.image.licenses=Apache-2.0" .
+      - name: Try it
+        run: docker run --rm "$IMAGE:${TAG#v}-$ARCH" --version | grep -F "${TAG#v}"
+      - name: Publish
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:${TAG#v}-$ARCH"
+
+  release:
+    needs: image
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+      packages: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      # Fixes for older versions and previews, such as v0.2.0-rc.1, do not
+      # replace the latest version.
+      - name: Find the newest version
+        run: |
+          tags=$(gh api --paginate "repos/$GH_REPO/tags" --jq '.[].name')
+          versions=$(echo "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          newest=$(echo "$versions" | sort -V | tail -n 1)
+          echo "NEWEST=$newest" >> "$GITHUB_ENV"
+      - name: Join both architectures in one image
+        run: |
+          echo "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          tags=(--tag "$IMAGE:${TAG#v}")
+          if [ "$TAG" = "$NEWEST" ]; then tags+=(--tag "$IMAGE:latest"); fi
+          docker buildx imagetools create "${tags[@]}" \
+            "$IMAGE:${TAG#v}-amd64" "$IMAGE:${TAG#v}-arm64"
+      - name: Create the release on GitHub
+        run: |
+          latest=false
+          if [ "$TAG" = "$NEWEST" ]; then latest=true; fi
+          options=(--verify-tag --generate-notes "--latest=$latest")
+          if [[ "$TAG" == *-* ]]; then options+=(--prerelease); fi
+          gh release create "$TAG" "${options[@]}" --title "Hazelrod $TAG" \
+            --notes "Image for x86 and ARM: \`$IMAGE:${TAG#v}\`"
