@@ -92,8 +92,8 @@ docker compose -f compose.yml -f compose.dev.yml up -d --build
 
 ### Releasing
 
-1. In a pull request, change `version` in `Cargo.toml` and the Hazelrod image in
-   `compose.yml`, and run `cargo check` to update `Cargo.lock`.
+1. In a pull request, change `version` in `Cargo.toml` and run `cargo check` to
+   update `Cargo.lock`.
 2. Once merged, tag that commit of `main` with the same version:
 
    ```bash
@@ -102,7 +102,9 @@ docker compose -f compose.yml -f compose.dev.yml up -d --build
    ```
 
 GitHub runs the checks, publishes the image for x86 and ARM in
-`ghcr.io/echevemaster/hazelrod`, and creates the release.
+`ghcr.io/echevemaster/hazelrod`, and creates the release. Only then, update the
+image in `compose.yml`, so that it never points to one that does not exist.
+Dependabot proposes that change every week.
 
 ## License
 
