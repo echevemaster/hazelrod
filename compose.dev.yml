@@ -1,6 +1,10 @@
-# Development only: publishes the services that have no authentication on
-# localhost, so that the tests and a local `cargo run` can reach them.
+# Development only: builds Hazelrod from this folder, and publishes the services
+# that have no authentication on localhost, so that the tests and a local
+# `cargo run` can reach them.
 services:
+  hazelrod:
+    image: hazelrod:dev
+    build: .
   manticore:
     ports: ["127.0.0.1:9308:9308"]
   embedder:

@@ -1,7 +1,8 @@
 # Self-hosted stack sized for a small VPS (2 vCPU, 8 GB). Only the Hazelrod
 # API is published, on localhost: put a reverse proxy with TLS in front of it.
 # The other services have no authentication and stay on the internal network.
-# Images are fixed by digest: to update one, change its tag and digest together.
+# Images of others are fixed by digest: to update one, change its tag and digest
+# together.
 name: hazelrod
 
 # Keeps logs from filling the disk.
@@ -19,7 +20,7 @@ x-tei: &tei
 
 services:
   hazelrod:
-    build: .
+    image: ghcr.io/echevemaster/hazelrod:0.1.0
     logging: *logging
     restart: unless-stopped
     mem_limit: 512m

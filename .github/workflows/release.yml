@@ -33,6 +33,12 @@ jobs:
             echo "::error::the tag is $TAG and Cargo.toml says $version"
             exit 1
           fi
+      - name: compose.yml runs this version
+        run: |
+          if ! grep -qxF "    image: $IMAGE:${TAG#v}" compose.yml; then
+            echo "::error::change the image in compose.yml to $IMAGE:${TAG#v}"
+            exit 1
+          fi
       - name: The tag is part of main
         run: |
           if ! git merge-base --is-ancestor "$GITHUB_SHA" origin/main; then
