@@ -36,6 +36,9 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// JSON, so one body for a whole request could exhaust the memory.
 const BULK_BYTES: usize = 8 * 1024 * 1024;
 
+/// How many times the list of indexes is read while its entries change.
+const REGISTRY_READS: usize = 5;
+
 /// Words of a typical product. Between 58 and 120, results were as good.
 const AVERAGE_WORDS: f64 = 58.0;
 /// Weight of the field with the highest boost. Chosen with 300 Amazon ESCI
@@ -198,6 +201,11 @@ fn rows(answer: &Value) -> Result<&Vec<Value>> {
     }
 }
 
+/// The metadata in an entry of the registry.
+fn stored(row: &Value) -> &str {
+    row["_source"]["metadata"].as_str().unwrap_or_default()
+}
+
 /// `CALL` statements return some numbers as text.
 fn number(value: &Value) -> Option<u64> {
     value.as_u64().or_else(|| value.as_str()?.parse().ok())
@@ -334,6 +342,7 @@ impl SearchIndex for ManticoreIndex {
         }
         let mut indexes = Vec::new();
         let mut last = 0_i64;
+        let mut reads = 1;
         loop {
             let body = json!({
                 "table": REGISTRY,
@@ -344,9 +353,17 @@ impl SearchIndex for ManticoreIndex {
             let response = self.post("/search", &body).await?;
             let rows = response["hits"]["hits"].as_array();
             let rows = rows.ok_or_else(|| failed(&response))?;
+            // An entry that is replaced or removed during the search arrives
+            // empty. Skipping it would hide an index that still exists.
+            if rows.iter().any(|row| stored(row).is_empty()) {
+                if reads == REGISTRY_READS {
+                    return Err(failed("the list of indexes has an entry without metadata"));
+                }
+                reads += 1;
+                continue;
+            }
             for row in rows {
-                let metadata = row["_source"]["metadata"].as_str().unwrap_or_default();
-                indexes.push(serde_json::from_str::<IndexMetadata>(metadata).map_err(failed)?);
+                indexes.push(serde_json::from_str::<IndexMetadata>(stored(row)).map_err(failed)?);
                 last = row["_id"].as_i64().ok_or_else(|| failed(row))?;
             }
             if rows.len() < MAX_RESULTS {
