@@ -131,15 +131,16 @@
     <div class="lead">
       <h2>Install it with Docker</h2>
       <p>Sized for a server with 2 vCPU and 8 GB of memory. The commands detect x86 or ARM. It runs on a VPS, in any cloud or on a laptop.</p>
+      <p>Your API key is saved in <code>.env</code>, where Docker Compose reads it on every start. Keep that file private.</p>
       <p>The first start downloads a 1.1 GB model. Until it is loaded, requests that need it answer <code>embedder failed</code>.</p>
       <p>Then <a href="https://github.com/echevemaster/hazelrod#quick-start">declare your fields and send documents</a>.</p>
     </div>
     <div class="terminal">
-      <pre id="commands" role="region" tabindex="0" aria-label="Install commands"><code>git clone https://github.com/echevemaster/hazelrod.git && cd hazelrod
-export HAZELROD_API_KEY=$(openssl rand -hex 32)
+      <pre id="commands" role="region" tabindex="0" aria-label="Install commands"><code>git clone https://github.com/echevemaster/hazelrod.git && cd hazelrod &&
+(umask 077; echo "HAZELROD_API_KEY=$(openssl rand -hex 32)" > .env) &&
 case $(uname -m) in arm64|aarch64)
-  export TEI_TAG=cpu-arm64-1.9@sha256:798cd7615e060a72ccbdf19aa0ada52289c6a0147490195bafaece6ce04d70f1 ;;
-esac
+  echo "TEI_TAG=cpu-arm64-1.9@sha256:798cd7615e060a72ccbdf19aa0ada52289c6a0147490195bafaece6ce04d70f1" >> .env ;;
+esac &&
 docker compose up -d</code></pre>
       <button type="button" class="button copy" hidden>Copy install commands</button>
       <p class="copied" role="status"></p>
