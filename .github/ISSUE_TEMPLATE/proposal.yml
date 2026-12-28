@@ -1,0 +1,19 @@
+name: Proposal
+description: Something Hazelrod could do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem and your kind of catalog, before the solution.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How would you like it to work?
+  - type: textarea
+    id: today
+    attributes:
+      label: What do you do today instead?
