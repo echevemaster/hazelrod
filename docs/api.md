@@ -81,7 +81,8 @@ If your documents have another shape, change the paths, not the documents.
     that contain a dot cannot be reached.
   - `type`: `text`, `keyword`, `number` or `boolean`. Only `text` is searched by
     keywords. Every type can be used in filters, which compare whole values.
-  - `boost`: weight in keyword search, 1 to 100. Default: 1.
+  - `boost`: weight in keyword search, 1 to 100. Default: 1. Only the
+    proportion between fields matters.
   - `embed`: include it in the text used for semantic search. Default: `false`.
   - `facet`: count its values in each response. Not available for numbers.
 

@@ -6,6 +6,7 @@
 
 mod spelling;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -34,6 +35,12 @@ const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 /// Size at which a bulk write is sent. Vectors take several times more room as
 /// JSON, so one body for a whole request could exhaust the memory.
 const BULK_BYTES: usize = 8 * 1024 * 1024;
+
+/// Words of a typical product. Between 58 and 120, results were as good.
+const AVERAGE_WORDS: f64 = 58.0;
+/// Weight of the field with the highest boost. Chosen with 300 Amazon ESCI
+/// queries and confirmed with 600 others.
+const BOOST_SHARE: f64 = 0.6;
 
 #[derive(Debug)]
 pub struct ManticoreIndex {
@@ -102,6 +109,20 @@ fn create_table(index: &IndexMetadata) -> String {
     }
     sql.push_str(language_options(index.definition.language));
     sql
+}
+
+/// Scores by the words found, and again by the boost of the fields they are in.
+///
+/// `bm25f` does both at once, but it compares each text with the average length
+/// in its part of the table. Manticore splits tables as it needs, so the same
+/// documents changed their order. `bm25a` accepts a fixed average instead.
+fn ranker(boosts: &BTreeMap<String, u32>) -> String {
+    let highest = boosts.values().max().copied().unwrap_or(1);
+    let boost = BOOST_SHARE / f64::from(highest);
+    // Scores are integers in Manticore: scale to keep the decimals.
+    format!(
+        "expr('10000*(bm25a(1.2,0.75,{AVERAGE_WORDS:.1})+{boost:.6}*sum(sum_idf*user_weight))')"
+    )
 }
 
 fn conditions(filters: &Filters) -> Vec<Value> {
@@ -445,9 +466,8 @@ impl SearchIndex for ManticoreIndex {
         filters: &Filters,
         limit: usize,
     ) -> Result<Vec<Hit>> {
-        let (columns, weights): (Vec<String>, Vec<String>) = text_fields(index)
-            .map(|(column, boost)| (column.clone(), format!("{column}={boost}")))
-            .unzip();
+        let weights: BTreeMap<String, u32> = text_fields(index).collect();
+        let columns: Vec<String> = text_fields(index).map(|(column, _)| column).collect();
         let mut must = conditions(filters);
         let columns = columns.join(",");
         must.push(if query.unfinished {
@@ -462,9 +482,16 @@ impl SearchIndex for ManticoreIndex {
             let text = query.text.replace(['*', '?', '%', '='], " ");
             json!({"match": {columns: {"query": text, "operator": "or"}}})
         });
-        // Weights are integers in Manticore: scale to keep the decimals.
-        let ranker = format!("expr('10000*bm25f(1.2,0.75,{{{}}})')", weights.join(","));
-        let body = json!({"query": {"bool": {"must": must}}, "options": {"ranker": ranker}});
+        let options = json!({
+            "ranker": ranker(&weights),
+            "field_weights": weights,
+            // Count words over the whole table, not in each part of it.
+            "local_df": 1,
+            // Otherwise words that most documents have weigh less than nothing,
+            // and the boosts work the wrong way round.
+            "idf": "plain"
+        });
+        let body = json!({"query": {"bool": {"must": must}}, "options": options});
         let response = self.search(body, index, limit).await?;
         parse_hits(response, |hit| hit["_score"].as_f64())
     }

@@ -37,6 +37,10 @@ Hexagonal: `crates/core` defines ports, and adapters implement them.
 - **Vectors are tied to their model.** Each index records model, revision,
   dimension, pooling and prefixes. The running model is compared after every
   embedding, and a difference is an error instead of a silent mix.
+- **Keyword scores use a fixed average length.** Manticore splits a table in
+  parts, and its `bm25f` takes the average text length of each one. The same
+  8,218 products, split in five ways, scored from 0.520 to 0.586 (nDCG@10), and
+  0.594 to 0.596 with a fixed average.
 - **Only unknown words are corrected.** With 284 Amazon ESCI queries and one
   mistake added to each, nDCG@10 of the hybrid search went from 0.536 to 0.607,
   and the 300 original queries did not get worse. The `fuzzy` option of
