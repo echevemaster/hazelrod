@@ -2,10 +2,10 @@
 // in `examples`. The first three of each list, and the same products merged.
 const searches = [
   {
-    keyword: ["Auriculares inalámbricos LX-900", "Auriculares con cable LX-100", "Parlante bluetooth portátil"],
+    keyword: ["Auriculares con cable LX-100", "Auriculares inalámbricos LX-900", "Parlante bluetooth portátil"],
     meaning: ["Parlante bluetooth portátil", "Auriculares con cable LX-100", "Auriculares inalámbricos LX-900"],
-    merged: ["Auriculares inalámbricos LX-900", "Parlante bluetooth portátil", "Auriculares con cable LX-100"],
-    why: "“Sonarte headphones”. Sonarte is a brand that also makes speakers. Keywords put the headphones first, and meaning the speaker. Merged, those two tie for first place.",
+    merged: ["Auriculares con cable LX-100", "Parlante bluetooth portátil", "Auriculares inalámbricos LX-900"],
+    why: "“Sonarte headphones”. Sonarte is a brand that also makes speakers, and meaning puts the speaker first. The wired headphones are near the top of both lists, so they win.",
   },
   {
     keyword: [],

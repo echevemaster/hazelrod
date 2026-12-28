@@ -14,7 +14,7 @@ Written in Rust, with open models from Hugging Face.
 
 A hazel rod is the forked branch dowsers use to look for water.
 
-> **Status:** early development (v0.1). The API may change.
+> **Status:** early development (v0.2). The API may change.
 
 - **Runs anywhere.** Any cloud, a VPS or a laptop with Docker. No managed cloud
   service is required.
@@ -78,8 +78,8 @@ See [docs/api.md](docs/api.md) for every option and
 ## Limitations
 
 - It runs on one machine: there is no cluster mode.
-- Version 0.1 does not match unfinished or misspelled words. The next version
-  does: see [Typing mistakes](docs/api.md#typing-mistakes).
+- A correct word that your catalog does not have can be taken for a mistake: see
+  [Typing mistakes](docs/api.md#typing-mistakes).
 - Search by meaning always returns the closest documents, even when none is a
   good match.
 - Reranking improves results but is slow without a GPU, so it is off by default.
