@@ -102,8 +102,9 @@ jobs:
       # replace the latest version.
       - name: Find the newest version
         run: |
-          newest=$(gh api --paginate "repos/$GH_REPO/tags" --jq '.[].name' |
-            grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | sort -V | tail -n 1 || true)
+          tags=$(gh api --paginate "repos/$GH_REPO/tags" --jq '.[].name')
+          versions=$(echo "$tags" | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' || true)
+          newest=$(echo "$versions" | sort -V | tail -n 1)
           echo "NEWEST=$newest" >> "$GITHUB_ENV"
       - name: Join both architectures in one image
         run: |
