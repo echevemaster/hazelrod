@@ -3,7 +3,7 @@
 #![expect(clippy::unwrap_used, reason = "a panic is how a test helper fails")]
 
 use hazelrod_core::document::prepare;
-use hazelrod_core::model::{Definition, EmbeddingSpec, Filters, Hit, IndexMetadata};
+use hazelrod_core::model::{Definition, EmbeddingSpec, Filters, Hit, IndexMetadata, Query};
 use hazelrod_core::ports::SearchIndex;
 use hazelrod_manticore::ManticoreIndex;
 use serde_json::{Value, json};
@@ -39,6 +39,7 @@ fn metadata(name: &str) -> IndexMetadata {
             passage_prefix: String::new(),
         },
         created_at: 1,
+        corrects: true,
     }
 }
 
@@ -121,7 +122,7 @@ async fn an_index_whose_deletion_was_interrupted_can_be_used_again() {
     let batch = [(document, vec![1.0, 0.0, 0.0])];
     engine.upsert(&index, &batch).await.unwrap();
     let hits = engine
-        .keyword_search(&index, "estufa", &Filters::new(), 10)
+        .keyword_search(&index, &Query::new("estufa"), &Filters::new(), 10)
         .await;
     assert_eq!(ids(&hits.unwrap()), ["9"]);
     engine.delete(&index).await.unwrap();
@@ -177,7 +178,7 @@ async fn creating_a_registered_index_keeps_its_documents() {
     let (engine, index) = filled("test_registered").await;
     engine.create(&index).await.unwrap();
     let hits = engine
-        .keyword_search(&index, "estufa", &Filters::new(), 10)
+        .keyword_search(&index, &Query::new("estufa"), &Filters::new(), 10)
         .await
         .unwrap();
     assert!(!hits.is_empty(), "the documents are still there");
@@ -190,7 +191,7 @@ async fn keyword_search_stems_ranks_and_returns_the_original_document() {
     let (engine, index) = filled("test_keyword").await;
     let search = async |query: &str| {
         engine
-            .keyword_search(&index, query, &Filters::new(), 10)
+            .keyword_search(&index, &Query::new(query), &Filters::new(), 10)
             .await
             .unwrap()
     };
@@ -227,7 +228,7 @@ async fn both_searches_apply_every_kind_of_filter() {
     ] {
         let filter_set = filters(filter.clone());
         let keyword = engine
-            .keyword_search(&index, "estufa auriculares", &filter_set, 10)
+            .keyword_search(&index, &Query::new("estufa auriculares"), &filter_set, 10)
             .await
             .unwrap();
         let vector = engine
@@ -272,9 +273,143 @@ async fn vector_search_orders_by_similarity_and_upserts_replace() {
         "the replaced vector moved away"
     );
     let old = engine
-        .keyword_search(&index, "electrica", &Filters::new(), 10)
+        .keyword_search(&index, &Query::new("electrica"), &Filters::new(), 10)
         .await
         .unwrap();
     assert!(old.is_empty(), "the old text is no longer searchable");
     engine.delete(&index).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn words_that_no_document_has_are_corrected() {
+    let (engine, index) = filled("test_correct").await;
+    let wanted = [
+        // One mistake of each kind; the rest of the text stays as it was.
+        ("ESTFUA para Sony", "estufa para Sony", "ESTFUA>estufa"),
+        (
+            "¿Eléctrca?, estufa",
+            "¿electrica?, estufa",
+            "Eléctrca>electrica",
+        ),
+        (
+            "auricualres genricos sony",
+            "auriculares genericos sony",
+            "auricualres>auriculares genricos>genericos",
+        ),
+        // The last word may be unfinished, also when it is a code.
+        ("sony auric", "sony auric", "auric>auric*"),
+        ("wh-1000x", "wh-1000x", "1000x>1000x*"),
+        // Known words, other endings, stop words and codes are never replaced.
+        (
+            "estufas electricas para el hogar",
+            "estufas electricas para el hogar",
+            "",
+        ),
+        ("wh-1000xm4 sony", "wh-1000xm4 sony", ""),
+        ("xyzzy sny sony", "xyzzy sny sony", ""),
+        // Letters that Manticore skips do not shift the others.
+        ("椅子 estfua sony", "椅子 estufa sony", "estfua>estufa"),
+        ("椅子", "椅子", ""),
+        ("estfua², sony", "estufa², sony", "estfua>estufa"),
+        // Followed by a word, even a skipped one, it is not the last.
+        ("auric 椅子", "auric 椅子", ""),
+        // Nothing in the text can change the statement.
+        (
+            "'); DROP TABLE hz_test_correct; -- \\",
+            "'); DROP TABLE hz_test_correct; -- \\",
+            "",
+        ),
+        ("?* ' \\", "?* ' \\", ""),
+    ];
+    for (query, text, changes) in wanted {
+        let (corrected, corrections) = engine.correct(&index, query).await.unwrap();
+        let found: Vec<String> = corrections
+            .iter()
+            .map(|correction| format!("{}>{}", correction.from, correction.to))
+            .collect();
+        assert_eq!(corrected.text, text, "text of {query}");
+        assert_eq!(found.join(" "), changes, "changes in {query}");
+        assert_eq!(corrected.unfinished, changes.ends_with('*'), "{query}");
+    }
+    let (corrected, _) = engine.correct(&index, "SONY MAYBE auric").await.unwrap();
+    let hits = engine
+        .keyword_search(&index, &corrected, &Filters::new(), 10)
+        .await;
+    let hits = hits.unwrap();
+    assert_eq!(
+        ids(&hits),
+        ["2", "3"],
+        "the beginning matches both headphones"
+    );
+    let only = filters(json!({"brand": ["Sony"]}));
+    let hits = engine.keyword_search(&index, &corrected, &only, 10).await;
+    assert_eq!(ids(&hits.unwrap()), ["2"], "filters still apply");
+
+    // Words that Manticore skips must not leave a gap in the statement.
+    for skipped in [
+        "椅子", "椅 子", "ª", "²", "½", "ⅷ", "أحمر", "para", "a_b", "٣", "wh椅子",
+    ] {
+        for query in [
+            format!("{skipped} auric"),
+            format!("sony {skipped} auric"),
+            format!("{skipped}{skipped} {skipped} auric"),
+        ] {
+            let (corrected, _) = engine.correct(&index, &query).await.unwrap();
+            assert!(corrected.unfinished, "{query}");
+            let hits = engine
+                .keyword_search(&index, &corrected, &Filters::new(), 10)
+                .await;
+            let hits = hits.unwrap_or_else(|error| panic!("{query}: {error}"));
+            let mut found = ids(&hits);
+            found.sort_unstable();
+            assert_eq!(found, ["2", "3"], "{query}");
+        }
+    }
+
+    let (_, corrections) = engine
+        .correct(&index, &"estfua ".repeat(140))
+        .await
+        .unwrap();
+    assert_eq!(corrections.len(), 8, "a long query has a limited cost");
+    engine.delete(&index).await.unwrap();
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn symbols_in_a_query_are_never_wildcards() {
+    for corrects in [true, false] {
+        let name = if corrects {
+            "test_symbols"
+        } else {
+            "test_symbols_old"
+        };
+        let engine = connect();
+        let index = IndexMetadata {
+            corrects,
+            ..metadata(name)
+        };
+        engine.delete(&index).await.ok();
+        engine.create(&index).await.unwrap();
+        let source = json!({"sku": 1, "info": {"name": "Estufa eléctrica"}});
+        let document = prepare(&index.definition, source).unwrap();
+        let batch = [(document, vec![1.0, 0.0, 0.0])];
+        engine.upsert(&index, &batch).await.unwrap();
+        for (query, found) in [
+            ("estufa?", true),
+            ("*estufa*", true),
+            ("=estufa", true),
+            ("*tufa", false),
+            ("est?fa", false),
+            ("est%", false),
+            ("*", false),
+        ] {
+            let hits = engine
+                .keyword_search(&index, &Query::new(query), &Filters::new(), 10)
+                .await;
+            let hits = hits.unwrap();
+            assert_eq!(!hits.is_empty(), found, "{query}, corrects: {corrects}");
+        }
+        engine.delete(&index).await.unwrap();
+    }
 }

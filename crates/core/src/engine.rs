@@ -10,7 +10,7 @@ use crate::document::{
 };
 use crate::fusion::rrf;
 use crate::model::{
-    Definition, FacetValue, FieldKind, Filter, Hit, IndexMetadata, Mode, SearchRequest,
+    Definition, FacetValue, FieldKind, Filter, Hit, IndexMetadata, Mode, Query, SearchRequest,
     SearchResponse, validate_name,
 };
 use crate::ports::{Embedder, Reranker, SearchIndex};
@@ -126,11 +126,13 @@ impl Engine {
             definition,
             embedding,
             created_at: now(),
+            corrects: true,
         };
         let existing = self.find(name).await?;
         let created = existing.is_none();
         if let Some(existing) = existing {
             wanted.created_at = existing.created_at;
+            wanted.corrects = existing.corrects;
             if existing != wanted {
                 return Err(Error::Conflict(format!(
                     "index `{name}` already exists with a different definition or embedding \
@@ -221,11 +223,17 @@ impl Engine {
     pub async fn search(&self, name: &str, request: &SearchRequest) -> Result<SearchResponse> {
         let index = self.metadata(name).await?;
         self.validate(&index.definition, request)?;
-        let query = request.query.trim();
+        let text = request.query.trim();
+        let (words, corrections) = if request.correct && index.corrects {
+            self.index.correct(&index, text).await?
+        } else {
+            (Query::new(text), Vec::new())
+        };
+        let query = words.text.as_str();
         let limit = self.options.candidates;
         let keyword = self
             .index
-            .keyword_search(&index, query, &request.filters, limit);
+            .keyword_search(&index, &words, &request.filters, limit);
         let vector = async {
             self.ensure_same_model(&index).await?;
             let vector = self.embedder.embed_query(query).await?;
@@ -265,6 +273,7 @@ impl Engine {
             candidates: hits.len(),
             reranked,
             partial,
+            corrections,
             facets: facets(&index.definition, &hits),
             hits: hits
                 .into_iter()

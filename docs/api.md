@@ -149,6 +149,7 @@ new index.
     "price": { "gte": 10000, "lte": 70000 }
   },
   "rerank": false,
+  "correct": true,
   "from": 0,
   "size": 10
 }
@@ -162,6 +163,9 @@ new index.
 - `rerank`: needs a reranker. It is slower and does not always improve results:
   measure it with `hazelrod eval` first. Its `--details <file>` option also
   writes the result of each query, to compare two runs.
+
+- `correct`: fix words with typing mistakes and complete an unfinished last
+  word. Default: `true`. See below.
 
 `candidates` in the response is how many results were considered, not how many
 documents match. Facets are counted over those candidates, with up to
@@ -179,6 +183,30 @@ by default), the search goes on without it and the response says
 
 An embedder that answers with a different model than the one used to build the
 index is always an error (`409`).
+
+### Typing mistakes
+
+Not available in version 0.1. When no document has a word, the search uses the
+most similar word that some document has, and `corrections` says so:
+
+```json
+{ "corrections": [{ "from": "fubda", "to": "funda" }, { "from": "auric", "to": "auric*" }] }
+```
+
+- Words from 4 letters may have one mistake, and from 8 letters two. A letter
+  missing, added, changed or swapped with the next one is a mistake.
+- If the last word is the beginning of others, from 3 characters, all of those
+  match. `to` then ends in `*`.
+- Words that some document has, and codes with digits, are never replaced. At
+  most 8 words change in each search.
+- The corrected words are also given to the models.
+
+A correct word that your catalog does not have can be replaced with one that
+means something else. Show the corrections to the person who searches, and send
+`"correct": false` to search for the exact words.
+
+Indexes created with version 0.1 keep working without corrections. To have them,
+delete the index, declare it and send the documents again.
 
 ## Settings
 

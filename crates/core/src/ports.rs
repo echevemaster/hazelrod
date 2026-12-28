@@ -2,7 +2,7 @@ use async_trait::async_trait;
 
 use crate::Result;
 use crate::document::PreparedDocument;
-use crate::model::{EmbeddingSpec, Filters, Hit, IndexMetadata};
+use crate::model::{Correction, EmbeddingSpec, Filters, Hit, IndexMetadata, Query};
 
 #[async_trait]
 pub trait Embedder: Send + Sync {
@@ -34,10 +34,14 @@ pub trait SearchIndex: Send + Sync {
         index: &IndexMetadata,
         documents: &[(PreparedDocument, Vec<f32>)],
     ) -> Result<()>;
+    /// Replaces the words that no document has with similar ones that some
+    /// document has. Only called for indexes that were created with `corrects`.
+    async fn correct(&self, index: &IndexMetadata, query: &str)
+    -> Result<(Query, Vec<Correction>)>;
     async fn keyword_search(
         &self,
         index: &IndexMetadata,
-        query: &str,
+        query: &Query,
         filters: &Filters,
         limit: usize,
     ) -> Result<Vec<Hit>>;

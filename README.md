@@ -78,7 +78,8 @@ See [docs/api.md](docs/api.md) for every option and
 ## Limitations
 
 - It runs on one machine: there is no cluster mode.
-- Keywords do not match unfinished or misspelled words.
+- Version 0.1 does not match unfinished or misspelled words. The next version
+  does: see [Typing mistakes](docs/api.md#typing-mistakes).
 - Search by meaning always returns the closest documents, even when none is a
   good match.
 - Reranking improves results but is slow without a GPU, so it is off by default.

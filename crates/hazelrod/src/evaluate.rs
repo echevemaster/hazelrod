@@ -120,7 +120,7 @@ mod tests {
     use async_trait::async_trait;
     use hazelrod_core::document::PreparedDocument;
     use hazelrod_core::engine::Options;
-    use hazelrod_core::model::{EmbeddingSpec, Filters, Hit, IndexMetadata};
+    use hazelrod_core::model::{Correction, EmbeddingSpec, Filters, Hit, IndexMetadata, Query};
     use hazelrod_core::ports::{Embedder, Reranker, SearchIndex};
     use serde_json::value::to_raw_value;
     use serde_json::{Value, json};
@@ -185,6 +185,7 @@ mod tests {
                 definition: serde_json::from_value(definition).unwrap(),
                 embedding: spec(),
                 created_at: 1,
+                corrects: true,
             }])
         }
         async fn create(&self, _: &IndexMetadata) -> hazelrod_core::Result<()> {
@@ -200,10 +201,17 @@ mod tests {
         ) -> hazelrod_core::Result<()> {
             Ok(())
         }
+        async fn correct(
+            &self,
+            _: &IndexMetadata,
+            query: &str,
+        ) -> hazelrod_core::Result<(Query, Vec<Correction>)> {
+            Ok((Query::new(query), Vec::new()))
+        }
         async fn keyword_search(
             &self,
             _: &IndexMetadata,
-            _: &str,
+            _: &Query,
             _: &Filters,
             _: usize,
         ) -> hazelrod_core::Result<Vec<Hit>> {
