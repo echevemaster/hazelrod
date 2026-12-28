@@ -101,6 +101,8 @@ cargo test --workspace -- --ignored    # against the real services
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+CI runs the tests that need Manticore, but not those that need the models.
+
 `compose.yml` runs the published image. To run your changes instead:
 
 ```bash

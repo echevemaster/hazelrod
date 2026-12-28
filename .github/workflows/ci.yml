@@ -32,6 +32,20 @@ jobs:
       - run: cargo clippy --locked --workspace --all-targets -- -D warnings
       # Tests that need Manticore or the models are ignored by default.
       - run: cargo test --locked --workspace
+      # The same image that compose.yml gives to users. The models are too large
+      # to download here, so their tests only run by hand.
+      - name: Start Manticore
+        run: |
+          docker compose -f compose.yml -f compose.dev.yml up -d manticore
+          curl --silent --show-error --fail --output /dev/null \
+            --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:9308/
+        env:
+          HAZELROD_API_KEY: only-to-read-the-file
+      - run: cargo test --locked -p hazelrod-manticore -- --ignored
+      - if: failure()
+        run: docker compose -f compose.yml -f compose.dev.yml logs manticore
+        env:
+          HAZELROD_API_KEY: only-to-read-the-file
 
   # The oldest version that Cargo.toml promises.
   minimum-rust:
