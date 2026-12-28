@@ -58,7 +58,7 @@
       <svg class="twigs" aria-hidden="true"></svg>
       <div class="tine keyword">
         <h2>By keywords</h2>
-        <ol lang="es"><li>Auriculares inalámbricos LX-900</li><li>Auriculares con cable LX-100</li><li>Parlante bluetooth portátil</li></ol>
+        <ol lang="es"><li>Auriculares con cable LX-100</li><li>Auriculares inalámbricos LX-900</li><li>Parlante bluetooth portátil</li></ol>
       </div>
       <div class="tine meaning">
         <h2>By meaning</h2>
@@ -66,10 +66,10 @@
       </div>
       <div class="stem">
         <h2>Merged</h2>
-        <ol lang="es"><li>Auriculares inalámbricos LX-900</li><li>Parlante bluetooth portátil</li><li>Auriculares con cable LX-100</li></ol>
+        <ol lang="es"><li>Auriculares con cable LX-100</li><li>Parlante bluetooth portátil</li><li>Auriculares inalámbricos LX-900</li></ol>
       </div>
     </div>
-    <p class="why" id="why" aria-live="polite">“Sonarte headphones”. Sonarte is a brand that also makes speakers. Keywords put the headphones first, and meaning the speaker. Merged, those two tie for first place.</p>
+    <p class="why" id="why" aria-live="polite">“Sonarte headphones”. Sonarte is a brand that also makes speakers, and meaning puts the speaker first. The wired headphones are near the top of both lists, so they win.</p>
   </div>
 </section>
 
@@ -106,7 +106,7 @@
 <section class="frost" id="results">
   <div class="wide">
     <h2>Measured with 300 real shopping searches</h2>
-    <p class="measure">Spanish queries from <a href="https://github.com/amazon-science/esci-data">Amazon ESCI</a>, over the 8,218 products that people judged for them. The score is nDCG@10: how well the first ten results are ordered, where 1 is perfect.</p>
+    <p class="measure">Spanish queries from <a href="https://github.com/amazon-science/esci-data">Amazon ESCI</a>, over the 8,218 products that people judged for them. The score is nDCG@10: how well the first ten results are ordered, where 1 is perfect. Measured with version 0.1.0.</p>
     <div class="scroll" tabindex="0" role="region" aria-label="Search quality by method">
     <table role="table">
       <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Method</th><th role="columnheader" scope="col">Score</th><th role="columnheader" scope="col">Typical search</th></tr></thead>
@@ -152,9 +152,9 @@ docker compose up -d</code></pre>
   <div class="wide limits">
     <h2>Before you choose it</h2>
     <dl>
-      <div><dt>It is early</dt><dd>This is version 0.1. The API may change.</dd></div>
+      <div><dt>It is early</dt><dd>This is version 0.2. The API may change.</dd></div>
       <div><dt>It runs on one machine</dt><dd>There is no cluster mode yet.</dd></div>
-      <div><dt>Whole words only</dt><dd>Keywords do not match unfinished or misspelled words yet.</dd></div>
+      <div><dt>Corrections can be wrong</dt><dd>Typing mistakes are corrected with words from your catalog. Each response says what changed, and a search can turn it off.</dd></div>
       <div><dt>Meaning always answers</dt><dd>It returns the closest products even when none is a good match.</dd></div>
       <div><dt>Keep it behind a proxy</dt><dd>The API listens on localhost. Add TLS in front, and keep the write key on your server.</dd></div>
     </dl>

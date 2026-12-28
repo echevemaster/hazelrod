@@ -187,7 +187,7 @@ index is always an error (`409`).
 
 ### Typing mistakes
 
-Not available in version 0.1. When no document has a word, the search uses the
+Since version 0.2. When no document has a word, the search uses the
 most similar word that some document has, and `corrections` says so:
 
 ```json
