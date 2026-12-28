@@ -8,6 +8,10 @@
 Self-hosted hybrid search, by keywords and by meaning, for any JSON catalog.
 Written in Rust, with open models from Hugging Face.
 
+[![Results by keywords and by meaning join in one list, like a forked branch](site/social.png)](https://echevemaster.github.io/hazelrod/)
+
+**[See how the results are merged](https://echevemaster.github.io/hazelrod/)**, with recorded searches and measurements.
+
 A hazel rod is the forked branch dowsers use to look for water.
 
 > **Status:** early development (v0.1). The API may change.
@@ -71,6 +75,14 @@ curl -X POST http://127.0.0.1:7700/indexes/shop/search \
 See [docs/api.md](docs/api.md) for every option and
 [docs/architecture.md](docs/architecture.md) for the design.
 
+## Limitations
+
+- It runs on one machine: there is no cluster mode.
+- Keywords do not match unfinished or misspelled words.
+- Search by meaning always returns the closest documents, even when none is a
+  good match.
+- Reranking improves results but is slow without a GPU, so it is off by default.
+
 ## Before exposing it
 
 Only the API is published, on localhost. Put a reverse proxy with TLS in front,
@@ -113,7 +125,13 @@ docker compose -f compose.yml -f compose.dev.yml up -d --build
 GitHub runs the checks, publishes the image for x86 and ARM in
 `ghcr.io/echevemaster/hazelrod`, and creates the release. Only then, update the
 image in `compose.yml`, so that it never points to one that does not exist.
+Change its tag and digest together: Docker uses the digest and ignores the tag.
 Dependabot proposes that change every week.
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). Report security problems in private, as
+described in [SECURITY.md](SECURITY.md).
 
 ## License
 
