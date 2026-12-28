@@ -4,18 +4,27 @@
 //! `f_<field>` full-text columns, and a JSON column holds the values used by
 //! filters. The table `hazelrod_indexes` records how each index was built.
 
+mod spelling;
+
 use std::fmt::Write as _;
 use std::time::Duration;
 
 use async_trait::async_trait;
 use hazelrod_core::document::PreparedDocument;
-use hazelrod_core::model::{FieldKind, Filter, Filters, Hit, IndexMetadata, Language};
+use hazelrod_core::model::{
+    Correction, FieldKind, Filter, Filters, Hit, IndexMetadata, Language, Query,
+};
 use hazelrod_core::ports::SearchIndex;
 use hazelrod_core::{Error, Result};
 use reqwest::Client;
 use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
+
+use crate::spelling::{
+    MAX_CORRECTIONS, Word, can_be_misspelled, can_be_unfinished, closest, is_indexed, is_same_word,
+    words,
+};
 
 const REGISTRY: &str = "hazelrod_indexes";
 /// Manticore returns at most this many rows unless told otherwise.
@@ -87,6 +96,11 @@ fn create_table(index: &IndexMetadata) -> String {
          knn_type='hnsw' knn_dims='{}' hnsw_similarity='cosine') index_field_lengths='1'",
         index.embedding.dimension
     );
+    if index.corrects {
+        // Suggestions and beginnings of words need infixes. The exact words
+        // keep word endings out of the suggestions.
+        sql.push_str(" min_infix_len='2' index_exact_words='1'");
+    }
     sql.push_str(language_options(index.definition.language));
     sql
 }
@@ -154,6 +168,21 @@ fn parse_hits(mut response: Value, score: impl Fn(&Value) -> Option<f64>) -> Res
         .collect()
 }
 
+/// The rows that a `CALL` statement returned.
+fn rows(answer: &Value) -> Result<&Vec<Value>> {
+    let rows = answer[0]["data"].as_array();
+    // Without rows there is no `data`, only a count.
+    match rows {
+        None if answer[0]["total"] == json!(0) => Ok(const { &Vec::new() }),
+        rows => rows.ok_or_else(|| failed(answer)),
+    }
+}
+
+/// `CALL` statements return some numbers as text.
+fn number(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| value.as_str()?.parse().ok())
+}
+
 impl ManticoreIndex {
     pub fn new(url: &str) -> Result<Self> {
         let http = Client::builder()
@@ -211,6 +240,59 @@ impl ManticoreIndex {
     async fn post(&self, path: &str, body: &Value) -> Result<Value> {
         self.send(self.http.post(format!("{}{path}", self.url)).json(body))
             .await
+    }
+
+    /// Words, as Manticore reads them, that no document has. Each one comes
+    /// with its position among `words`.
+    async fn unknown_words(
+        &self,
+        index: &IndexMetadata,
+        words: &[Word<'_>],
+    ) -> Result<Vec<(usize, String)>> {
+        if words.is_empty() {
+            return Ok(Vec::new());
+        }
+        // Only letters and digits, so there is nothing to escape.
+        let text: Vec<&str> = words.iter().map(|word| word.text).collect();
+        let answer = self
+            .sql(&format!(
+                "CALL KEYWORDS('{}', '{}', 1 AS stats)",
+                text.join(" "),
+                table(index)
+            ))
+            .await?;
+        let mut unknown = Vec::new();
+        for row in rows(&answer)? {
+            let position = number(&row["qpos"]).ok_or_else(|| failed(row))?;
+            let documents = number(&row["docs"]).ok_or_else(|| failed(row))?;
+            let normalized = row["tokenized"].as_str().ok_or_else(|| failed(row))?;
+            let place = usize::try_from(position)
+                .ok()
+                .and_then(|position| position.checked_sub(1));
+            let Some((place, word)) = place.and_then(|i| Some((i, words.get(i)?))) else {
+                continue;
+            };
+            if documents == 0 && is_same_word(word.text, normalized) {
+                unknown.push((place, normalized.to_owned()));
+            }
+        }
+        Ok(unknown)
+    }
+
+    async fn suggestion(&self, index: &IndexMetadata, word: &str) -> Result<Option<String>> {
+        let answer = self
+            .sql(&format!(
+                "CALL SUGGEST('{word}', '{}', 2 AS max_edits, 2 AS delta_len, 20 AS limit)",
+                table(index)
+            ))
+            .await?;
+        let suggestions = rows(&answer)?.iter().map(|row| {
+            let documents = number(&row["docs"])?;
+            Some((row["suggest"].as_str()?.to_owned(), documents))
+        });
+        let suggestions: Option<Vec<_>> = suggestions.collect();
+        let suggestions = suggestions.ok_or_else(|| failed(&answer))?;
+        Ok(closest(word, suggestions))
     }
 
     async fn search(&self, mut body: Value, index: &IndexMetadata, limit: usize) -> Result<Value> {
@@ -311,10 +393,56 @@ impl SearchIndex for ManticoreIndex {
         self.bulk(body).await
     }
 
-    async fn keyword_search(
+    async fn correct(
         &self,
         index: &IndexMetadata,
         query: &str,
+    ) -> Result<(Query, Vec<Correction>)> {
+        let all = words(query);
+        let last = all.last().copied();
+        let known_letters: Vec<Word<'_>> = all.into_iter().filter(|w| is_indexed(w.text)).collect();
+        let mut unknown = self.unknown_words(index, &known_letters).await?;
+        unknown.truncate(MAX_CORRECTIONS);
+
+        let mut corrected = Query::new("");
+        let mut corrections = Vec::new();
+        let mut copied = 0;
+        for (place, normalized) in unknown {
+            let word = known_letters[place];
+            let from = word.text.to_owned();
+            if Some(word) == last && can_be_unfinished(&normalized) {
+                let beginning = Query {
+                    text: normalized.clone(),
+                    unfinished: true,
+                };
+                let found = self
+                    .keyword_search(index, &beginning, &Filters::new(), 1)
+                    .await?;
+                if !found.is_empty() {
+                    corrected.unfinished = true;
+                    let to = format!("{from}*");
+                    corrections.push(Correction { from, to });
+                    continue;
+                }
+            }
+            if !can_be_misspelled(&normalized) {
+                continue;
+            }
+            if let Some(to) = self.suggestion(index, &normalized).await? {
+                corrected.text.push_str(&query[copied..word.start]);
+                corrected.text.push_str(&to);
+                copied = word.start + from.len();
+                corrections.push(Correction { from, to });
+            }
+        }
+        corrected.text.push_str(&query[copied..]);
+        Ok((corrected, corrections))
+    }
+
+    async fn keyword_search(
+        &self,
+        index: &IndexMetadata,
+        query: &Query,
         filters: &Filters,
         limit: usize,
     ) -> Result<Vec<Hit>> {
@@ -322,7 +450,19 @@ impl SearchIndex for ManticoreIndex {
             .map(|(column, boost)| (column.clone(), format!("{column}={boost}")))
             .unzip();
         let mut must = conditions(filters);
-        must.push(json!({"match": {columns.join(","): {"query": query, "operator": "or"}}}));
+        let columns = columns.join(",");
+        must.push(if query.unfinished {
+            // Lowercase, because `MAYBE` or `NEAR` would be operators.
+            let words: Vec<String> = words(&query.text)
+                .iter()
+                .map(|word| word.text.to_lowercase())
+                .collect();
+            json!({"query_string": format!("@({columns}) ({}*)", words.join(" | "))})
+        } else {
+            // In an index with infixes these would be wildcards.
+            let text = query.text.replace(['*', '?', '%', '='], " ");
+            json!({"match": {columns: {"query": text, "operator": "or"}}})
+        });
         // Weights are integers in Manticore: scale to keep the decimals.
         let ranker = format!("expr('10000*bm25f(1.2,0.75,{{{}}})')", weights.join(","));
         let body = json!({"query": {"bool": {"must": must}}, "options": {"ranker": ranker}});

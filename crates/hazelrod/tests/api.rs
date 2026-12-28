@@ -9,7 +9,7 @@ use axum::http::{Request, StatusCode};
 use hazelrod::api::{ApiKey, Keys, router};
 use hazelrod_core::document::PreparedDocument;
 use hazelrod_core::engine::{Engine, Options};
-use hazelrod_core::model::{EmbeddingSpec, Filters, Hit, IndexMetadata};
+use hazelrod_core::model::{Correction, EmbeddingSpec, Filters, Hit, IndexMetadata, Query};
 use hazelrod_core::ports::{Embedder, SearchIndex};
 use hazelrod_core::{Error, Result};
 use serde_json::value::to_raw_value;
@@ -69,10 +69,13 @@ impl SearchIndex for StubIndex {
         self.documents.lock().unwrap().extend(documents);
         Ok(())
     }
+    async fn correct(&self, _: &IndexMetadata, query: &str) -> Result<(Query, Vec<Correction>)> {
+        Ok((Query::new(query), Vec::new()))
+    }
     async fn keyword_search(
         &self,
         _: &IndexMetadata,
-        _: &str,
+        _: &Query,
         _: &Filters,
         _: usize,
     ) -> Result<Vec<Hit>> {

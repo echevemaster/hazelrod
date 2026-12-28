@@ -53,6 +53,8 @@ struct FakeIndex {
     documents: Mutex<Vec<(PreparedDocument, Vec<f32>)>>,
     searches: Mutex<Vec<&'static str>>,
     filters: Mutex<Vec<Filters>>,
+    /// Texts that each search received.
+    texts: Mutex<Vec<String>>,
 }
 
 impl FakeIndex {
@@ -92,15 +94,35 @@ impl SearchIndex for FakeIndex {
         self.documents.lock().unwrap().extend_from_slice(batch);
         Ok(())
     }
+    /// Knows a single mistake, and that "elec" is the beginning of a word.
+    async fn correct(&self, _: &IndexMetadata, query: &str) -> Result<(Query, Vec<Correction>)> {
+        let correction = |from: &str, to: &str| Correction {
+            from: from.into(),
+            to: to.into(),
+        };
+        let mut corrections = Vec::new();
+        if query.contains("haeter") {
+            corrections.push(correction("haeter", "heater"));
+        }
+        let unfinished = query.ends_with("elec");
+        if unfinished {
+            corrections.push(correction("elec", "elec*"));
+        }
+        let text = query.replace("haeter", "heater");
+        Ok((Query { text, unfinished }, corrections))
+    }
     async fn keyword_search(
         &self,
         _: &IndexMetadata,
-        _: &str,
+        query: &Query,
         filters: &Filters,
         limit: usize,
     ) -> Result<Vec<Hit>> {
         self.filters.lock().unwrap().push(filters.clone());
         self.searches.lock().unwrap().push("keyword");
+        let mark = if query.unfinished { "*" } else { "" };
+        let text = format!("keyword: {}{mark}", query.text);
+        self.texts.lock().unwrap().push(text);
         Ok(self.hits(limit))
     }
     async fn vector_search(
@@ -619,10 +641,17 @@ impl SearchIndex for SlowIndex {
         self.release.notified().await;
         self.inner.upsert(index, batch).await
     }
-    async fn keyword_search(
+    async fn correct(
         &self,
         index: &IndexMetadata,
         query: &str,
+    ) -> Result<(Query, Vec<Correction>)> {
+        self.inner.correct(index, query).await
+    }
+    async fn keyword_search(
+        &self,
+        index: &IndexMetadata,
+        query: &Query,
         filters: &Filters,
         limit: usize,
     ) -> Result<Vec<Hit>> {
@@ -745,10 +774,17 @@ impl SearchIndex for HangingIndex {
     ) -> Result<()> {
         self.inner.upsert(index, batch).await
     }
-    async fn keyword_search(
+    async fn correct(
         &self,
         index: &IndexMetadata,
         query: &str,
+    ) -> Result<(Query, Vec<Correction>)> {
+        self.inner.correct(index, query).await
+    }
+    async fn keyword_search(
+        &self,
+        index: &IndexMetadata,
+        query: &Query,
         filters: &Filters,
         limit: usize,
     ) -> Result<Vec<Hit>> {
@@ -974,4 +1010,98 @@ async fn facets_stop_adding_values_but_keep_counting_known_ones() {
     let brands = &response.facets["brand"];
     assert_eq!(brands.len(), 10_000);
     assert_eq!(json!(brands[0]), json!({"value": "acme", "count": 5}));
+}
+
+/// Records the text that reaches the models.
+struct Listener(Arc<FakeIndex>);
+
+#[async_trait]
+impl Embedder for Listener {
+    async fn spec(&self) -> Result<EmbeddingSpec> {
+        FakeEmbedder("m1").spec().await
+    }
+    async fn embed_query(&self, text: &str) -> Result<Vec<f32>> {
+        self.0
+            .texts
+            .lock()
+            .unwrap()
+            .push(format!("meaning: {text}"));
+        FakeEmbedder("m1").embed_query(text).await
+    }
+    async fn embed_passages(&self, texts: &[String]) -> Result<Vec<Vec<f32>>> {
+        FakeEmbedder("m1").embed_passages(texts).await
+    }
+}
+
+#[async_trait]
+impl Reranker for Listener {
+    async fn rerank(&self, query: &str, texts: &[String]) -> Result<Vec<f64>> {
+        self.0
+            .texts
+            .lock()
+            .unwrap()
+            .push(format!("rerank: {query}"));
+        FakeReranker.rerank(query, texts).await
+    }
+}
+
+async fn search_texts(index: &Arc<FakeIndex>, request: Value) -> (Value, Vec<String>) {
+    let reranker: Arc<dyn Reranker> = Arc::new(Listener(Arc::clone(index)));
+    let engine = Engine::new(
+        Arc::<FakeIndex>::clone(index),
+        Arc::new(Listener(Arc::clone(index))),
+        Some(reranker),
+        Options::default(),
+    );
+    let request = serde_json::from_value(request).unwrap();
+    let response = engine.search("shop", &request).await.unwrap();
+    let mut texts = std::mem::take(&mut *index.texts.lock().unwrap());
+    texts.sort_unstable();
+    (json!(response.corrections), texts)
+}
+
+#[tokio::test]
+async fn corrected_words_reach_every_step_and_are_reported() {
+    let (index, _) = filled().await;
+    let request = json!({"query": " haeter elec ", "rerank": true});
+    let (corrections, texts) = search_texts(&index, request).await;
+    let expected = json!([
+        {"from": "haeter", "to": "heater"},
+        {"from": "elec", "to": "elec*"}
+    ]);
+    assert_eq!(corrections, expected);
+    let expected = [
+        "keyword: heater elec*",
+        "meaning: heater elec",
+        "rerank: heater elec",
+    ];
+    assert_eq!(texts, expected);
+}
+
+#[tokio::test]
+async fn a_search_can_ask_for_its_exact_words() {
+    let (index, _) = filled().await;
+    let request = json!({"query": "haeter", "correct": false});
+    let (corrections, texts) = search_texts(&index, request).await;
+    assert_eq!(corrections, json!([]));
+    assert_eq!(texts, ["keyword: haeter", "meaning: haeter"]);
+}
+
+#[tokio::test]
+async fn indexes_older_than_corrections_keep_working_without_them() {
+    let (index, _) = filled().await;
+    assert!(index.indexes.lock().unwrap()[0].corrects, "new indexes do");
+    // As it was stored by an older version.
+    let mut stored = json!(index.indexes.lock().unwrap()[0]);
+    stored.as_object_mut().unwrap().remove("corrects");
+    index.indexes.lock().unwrap()[0] = serde_json::from_value(stored).unwrap();
+
+    let (corrections, texts) = search_texts(&index, json!({"query": "haeter"})).await;
+    assert_eq!(corrections, json!([]));
+    assert_eq!(texts, ["keyword: haeter", "meaning: haeter"]);
+
+    let engine = engine_with(&index, "m1", Options::default());
+    let created = engine.create_index("shop", definition()).await;
+    assert!(!created.unwrap(), "declaring it again changes nothing");
+    assert!(!index.indexes.lock().unwrap()[0].corrects);
 }

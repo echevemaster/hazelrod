@@ -151,6 +151,12 @@ pub struct IndexMetadata {
     /// name and definition. Zero in indexes older than this field.
     #[serde(default)]
     pub created_at: u64,
+    /// The index stores what [`SearchIndex::correct`] needs. False in indexes
+    /// older than this field.
+    ///
+    /// [`SearchIndex::correct`]: crate::ports::SearchIndex::correct
+    #[serde(default)]
+    pub corrects: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -190,6 +196,9 @@ pub struct SearchRequest {
     /// Overrides the configured default.
     #[serde(default)]
     pub rerank: Option<bool>,
+    /// Replace the words that no document has with similar ones.
+    #[serde(default = "default_correct")]
+    pub correct: bool,
     #[serde(default = "default_size")]
     pub size: usize,
     #[serde(default)]
@@ -200,6 +209,10 @@ fn default_size() -> usize {
     10
 }
 
+fn default_correct() -> bool {
+    true
+}
+
 impl SearchRequest {
     pub fn new(query: impl Into<String>) -> Self {
         Self {
@@ -207,10 +220,36 @@ impl SearchRequest {
             filters: Filters::new(),
             mode: Mode::default(),
             rerank: None,
+            correct: default_correct(),
             size: default_size(),
             from: 0,
         }
     }
+}
+
+/// The words to search for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Query {
+    pub text: String,
+    /// The last word is only the beginning of a longer one.
+    pub unfinished: bool,
+}
+
+impl Query {
+    pub fn new(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            unfinished: false,
+        }
+    }
+}
+
+/// A word that no document has, and what was searched instead.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Correction {
+    pub from: String,
+    /// Ends in `*` when it stands for every word with that beginning.
+    pub to: String,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -236,6 +275,7 @@ pub struct SearchResponse {
     pub reranked: bool,
     /// A model server failed or was too slow, so its step was skipped.
     pub partial: bool,
+    pub corrections: Vec<Correction>,
     pub hits: Vec<Hit>,
     /// Counted over the candidates.
     pub facets: BTreeMap<String, Vec<FacetValue>>,

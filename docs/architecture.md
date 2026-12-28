@@ -21,10 +21,11 @@ Hexagonal: `crates/core` defines ports, and adapters implement them.
 
 ## Query flow
 
-1. Embed the query and search by meaning, while searching by keywords.
-2. Merge both rankings with Reciprocal Rank Fusion (RRF).
-3. Rerank the first candidates, when asked.
-4. Count facets over the candidates and return one page.
+1. Replace the words that no document has with similar ones.
+2. Embed the query and search by meaning, while searching by keywords.
+3. Merge both rankings with Reciprocal Rank Fusion (RRF).
+4. Rerank the first candidates, when asked.
+5. Count facets over the candidates and return one page.
 
 ## Decisions
 
@@ -36,5 +37,10 @@ Hexagonal: `crates/core` defines ports, and adapters implement them.
 - **Vectors are tied to their model.** Each index records model, revision,
   dimension, pooling and prefixes. The running model is compared after every
   embedding, and a difference is an error instead of a silent mix.
+- **Only unknown words are corrected.** With 284 Amazon ESCI queries and one
+  mistake added to each, nDCG@10 of the hybrid search went from 0.536 to 0.607,
+  and the 300 original queries did not get worse. The `fuzzy` option of
+  Manticore made every case worse, so Hazelrod uses its dictionary instead. The
+  text index takes about twice the space; vectors are still most of the total.
 - **Facets come from the candidates.** Semantic search has no natural cut-off,
   so there is no exact set of matches to count.
