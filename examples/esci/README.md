@@ -26,6 +26,12 @@ not included here.
 
    `eval` stops if a model takes longer than `HAZELROD_MODEL_WAIT`: raise it, up
    to 120 seconds, to measure slow models.
+   To measure another reranker, change `--model-id` and `--revision` of the
+   `reranker` service in `compose.yml`, and raise its `mem_limit` for larger
+   models. The site also shows `BAAI/bge-reranker-v2-m3`: about 30 seconds for
+   each search on 2 CPUs, so its score and its 3.1 seconds were measured with
+   PyTorch on the GPU of an Apple M4, not with this Compose setup.
+
 5. Compare. The interval says whether a difference could be chance:
 
    ```bash

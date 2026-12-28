@@ -1,0 +1,172 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hazelrod: self-hosted search by keywords and by meaning</title>
+<meta name="description" content="Open source hybrid search for any JSON catalog. Runs on your own server with Docker, with open models.">
+<meta name="theme-color" content="#a9d0e8">
+<meta property="og:type" content="website">
+<meta property="og:title" content="Hazelrod: self-hosted search by keywords and by meaning">
+<meta property="og:description" content="Open source hybrid search for any JSON catalog. Runs on your own server with Docker, with open models.">
+<meta property="og:url" content="https://echevemaster.github.io/hazelrod/">
+<meta property="og:image" content="https://echevemaster.github.io/hazelrod/social.png">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="canonical" href="https://echevemaster.github.io/hazelrod/">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/familjen-grotesk.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="page.js" defer></script>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<div class="sky">
+  <header class="bar">
+    <a class="name" href="./"><svg viewBox="0 0 32 32" aria-hidden="true"><path d="M3 6C12 7 14 16 19 16H30M3 26C12 25 14 16 19 16"/></svg>Hazelrod</a>
+    <nav aria-label="Main">
+      <a href="#results">Results</a>
+      <a href="#install">Install</a>
+      <a href="https://github.com/echevemaster/hazelrod/blob/main/docs/api.md">API</a>
+      <a href="https://github.com/echevemaster/hazelrod">GitHub</a>
+    </nav>
+  </header>
+</div>
+
+<main id="main">
+<section class="sky">
+
+  <div class="intro">
+    <h1>Search by keywords and by meaning, on your own server</h1>
+    <div class="offer">
+      <p>Hazelrod adds hybrid search to any JSON catalog. It is open source, written in Rust, and runs with Docker and open models.</p>
+      <p class="actions"><a class="button copy" href="#install">Install it</a> <a class="plain" href="https://github.com/echevemaster/hazelrod">Star it on GitHub</a></p>
+      <p class="copied" role="status"></p>
+    </div>
+  </div>
+
+  <div class="demo">
+    <fieldset class="queries" hidden>
+      <legend>Recorded searches in Spanish, sample catalog</legend>
+      <label><input type="radio" name="q" value="0" checked><span lang="es">auriculares sonarte</span></label>
+      <label><input type="radio" name="q" value="1"><span lang="es">algo para calentar el departamento</span></label>
+      <label><input type="radio" name="q" value="2"><span lang="es">no pasar calor en verano</span></label>
+      <label><input type="radio" name="q" value="3"><span lang="es">LX-900</span></label>
+    </fieldset>
+
+    <div class="rod" id="rod">
+      <svg class="twigs" aria-hidden="true"></svg>
+      <div class="tine keyword">
+        <h2>By keywords</h2>
+        <ol lang="es"><li>Auriculares inalámbricos LX-900</li><li>Auriculares con cable LX-100</li><li>Parlante bluetooth portátil</li></ol>
+      </div>
+      <div class="tine meaning">
+        <h2>By meaning</h2>
+        <ol lang="es"><li>Parlante bluetooth portátil</li><li>Auriculares con cable LX-100</li><li>Auriculares inalámbricos LX-900</li></ol>
+      </div>
+      <div class="stem">
+        <h2>Merged</h2>
+        <ol lang="es"><li>Auriculares inalámbricos LX-900</li><li>Parlante bluetooth portátil</li><li>Auriculares con cable LX-100</li></ol>
+      </div>
+    </div>
+    <p class="why" id="why" aria-live="polite">“Sonarte headphones”. Sonarte is a brand that also makes speakers. Keywords put the headphones first, and meaning the speaker. Merged, those two tie for first place.</p>
+  </div>
+</section>
+
+<section class="catkin">
+  <div class="wide shape">
+    <div class="lead">
+      <h2>Your JSON stays as it is</h2>
+      <p>Say where the searchable data lives, even nested or inside lists. Searches return your original documents, so your application does not need a second format.</p>
+      <p id="choose" hidden>Choose a field to see where it comes from.</p>
+      <div class="fields" id="fields">
+        <button type="button" data-f="title" aria-pressed="true"><b>title</b><code>info.name</code><span>searched, counts three times as much</span></button>
+        <button type="button" data-f="brand" aria-pressed="false"><b>brand</b><code>brand.name</code><span>searched, counted as a facet</span></button>
+        <button type="button" data-f="category" aria-pressed="false"><b>category</b><code>categories</code><span>filter and facet</span></button>
+        <button type="button" data-f="price" aria-pressed="false"><b>price</b><code>variants.price</code><span>filter, every variant</span></button>
+      </div>
+    </div>
+    <pre class="doc" id="doc" role="region" tabindex="0" aria-label="Example document"><code>{
+  "sku": "P-001",
+  "info": {
+    "name": <mark data-f="title" class="on">"Estufa eléctrica halógena"</mark>,
+    "description": "Calefacción rápida…"
+  },
+  "brand": { "name": <mark data-f="brand">"Nordika"</mark> },
+  "categories": [<mark data-f="category">"Climatización"</mark>],
+  "variants": [
+    { "price": <mark data-f="price">45900</mark> },
+    { "price": <mark data-f="price">50490</mark> }
+  ],
+  "in_stock": true
+}</code></pre>
+  </div>
+</section>
+
+<section class="frost" id="results">
+  <div class="wide">
+    <h2>Measured with 300 real shopping searches</h2>
+    <p class="measure">Spanish queries from <a href="https://github.com/amazon-science/esci-data">Amazon ESCI</a>, over the 8,218 products that people judged for them. The score is nDCG@10: how well the first ten results are ordered, where 1 is perfect.</p>
+    <div class="scroll" tabindex="0" role="region" aria-label="Search quality by method">
+    <table role="table">
+      <thead role="rowgroup"><tr role="row"><th role="columnheader" scope="col">Method</th><th role="columnheader" scope="col">Score</th><th role="columnheader" scope="col">Typical search</th></tr></thead>
+      <tbody role="rowgroup">
+        <tr role="row"><th role="rowheader" scope="row">Keywords only</th><td role="cell"><i style="--v:.587"></i><span>0.587</span></td><td role="cell">not timed</td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Meaning only</th><td role="cell"><i style="--v:.584"></i><span>0.584</span></td><td role="cell">not timed</td></tr>
+        <tr role="row" class="ours"><th role="rowheader" scope="row">Hybrid <small>the default</small></th><td role="cell"><i style="--v:.623"></i><span>0.623</span></td><td role="cell">17 ms</td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Hybrid, reranked <small>mmarco-mMiniLMv2-L12</small></th><td role="cell"><i style="--v:.671"></i><span>0.671</span></td><td role="cell">1.8 s</td></tr>
+        <tr role="row"><th role="rowheader" scope="row">Hybrid, reranked <small>bge-reranker-v2-m3</small></th><td role="cell"><i style="--v:.708"></i><span>0.708</span></td><td role="cell">about 30 s <small>3.1 s with a GPU</small></td></tr>
+      </tbody>
+    </table>
+    </div>
+    <p class="measure">Reranking reads the first 30 results again with a slower model. It gives better results and costs time, so it is off until you ask for it. Times are for one user on 2 CPUs of an ARM development machine. A GPU makes it much faster: on an Apple M4, bge went from about 30 seconds to 3.1. Its score was measured there.</p>
+    <h3>Choose your own models</h3>
+    <p class="measure">These are only the ones we measured. Use any embedding model or reranker that <a href="https://huggingface.co/docs/text-embeddings-inference/en/supported_models">Text Embeddings Inference supports</a>, on CPU or GPU. You can change the reranker at any time; a new embedding model means sending your documents again.</p>
+    <p class="measure">Your catalog is different. <code>hazelrod eval</code> compares the same methods with your own searches, and the <a href="https://github.com/echevemaster/hazelrod/tree/main/examples/esci">steps to measure with these 300 searches</a> are in the repository.</p>
+  </div>
+</section>
+
+<section class="bark" id="install">
+  <div class="wide setup">
+    <div class="lead">
+      <h2>Install it with Docker</h2>
+      <p>Sized for a server with 2 vCPU and 8 GB of memory. The commands detect x86 or ARM. It runs on a VPS, in any cloud or on a laptop.</p>
+      <p>Your API key is saved in <code>.env</code>, where Docker Compose reads it on every start. Keep that file private.</p>
+      <p>The first start downloads a 1.1 GB model. Until it is loaded, requests that need it answer <code>embedder failed</code>.</p>
+      <p>Then <a href="https://github.com/echevemaster/hazelrod#quick-start">declare your fields and send documents</a>.</p>
+    </div>
+    <div class="terminal">
+      <pre id="commands" role="region" tabindex="0" aria-label="Install commands"><code>git clone https://github.com/echevemaster/hazelrod.git && cd hazelrod &&
+(umask 077; echo "HAZELROD_API_KEY=$(openssl rand -hex 32)" > .env) &&
+case $(uname -m) in arm64|aarch64)
+  echo "TEI_TAG=cpu-arm64-1.9@sha256:798cd7615e060a72ccbdf19aa0ada52289c6a0147490195bafaece6ce04d70f1" >> .env ;;
+esac &&
+docker compose up -d</code></pre>
+      <button type="button" class="button copy" hidden>Copy install commands</button>
+      <p class="copied" role="status"></p>
+    </div>
+  </div>
+</section>
+
+<section class="moss">
+  <div class="wide limits">
+    <h2>Before you choose it</h2>
+    <dl>
+      <div><dt>It is early</dt><dd>This is version 0.1. The API may change.</dd></div>
+      <div><dt>It runs on one machine</dt><dd>There is no cluster mode yet.</dd></div>
+      <div><dt>Whole words only</dt><dd>Keywords do not match unfinished or misspelled words yet.</dd></div>
+      <div><dt>Meaning always answers</dt><dd>It returns the closest products even when none is a good match.</dd></div>
+      <div><dt>Keep it behind a proxy</dt><dd>The API listens on localhost. Add TLS in front, and keep the write key on your server.</dd></div>
+    </dl>
+  </div>
+</section>
+</main>
+
+<div class="moss">
+  <footer class="wide">
+    <p>If Hazelrod is useful to you, <a href="https://github.com/echevemaster/hazelrod">star it on GitHub</a>.<br>A hazel rod is the forked branch dowsers use to look for water.</p>
+    <p class="links"><a href="https://github.com/echevemaster/hazelrod">GitHub</a> <a href="https://github.com/echevemaster/hazelrod/releases">Releases</a> <a href="https://github.com/echevemaster/hazelrod/blob/main/docs/architecture.md">Architecture</a> <a href="https://github.com/echevemaster/hazelrod/blob/main/LICENSE">Apache-2.0</a></p>
+  </footer>
+</div>
+</body>
+</html>
