@@ -90,6 +90,11 @@ cargo clippy --workspace --all-targets -- -D warnings
 docker compose -f compose.yml -f compose.dev.yml up -d --build
 ```
 
+### Site
+
+`site` is a static page without dependencies. Preview it with
+`python3 -m http.server -d site`; merging to `main` publishes it.
+
 ### Releasing
 
 1. In a pull request, change `version` in `Cargo.toml` and run `cargo check` to
