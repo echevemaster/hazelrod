@@ -22,8 +22,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::spelling::{
-    MAX_CORRECTIONS, Word, can_be_misspelled, can_be_unfinished, closest, is_indexed, is_same_word,
-    words,
+    MAX_CORRECTIONS, Word, can_be_misspelled, can_be_unfinished, closest, is_same_word, words,
 };
 
 const REGISTRY: &str = "hazelrod_indexes";
@@ -398,19 +397,19 @@ impl SearchIndex for ManticoreIndex {
         index: &IndexMetadata,
         query: &str,
     ) -> Result<(Query, Vec<Correction>)> {
-        let all = words(query);
-        let last = all.last().copied();
-        let known_letters: Vec<Word<'_>> = all.into_iter().filter(|w| is_indexed(w.text)).collect();
-        let mut unknown = self.unknown_words(index, &known_letters).await?;
+        let words = words(query);
+        let mut unknown = self.unknown_words(index, &words).await?;
         unknown.truncate(MAX_CORRECTIONS);
 
         let mut corrected = Query::new("");
         let mut corrections = Vec::new();
         let mut copied = 0;
         for (place, normalized) in unknown {
-            let word = known_letters[place];
+            let word = words[place];
             let from = word.text.to_owned();
-            if Some(word) == last && can_be_unfinished(&normalized) {
+            let after = &query[word.start + from.len()..];
+            let is_last = !after.contains(char::is_alphanumeric);
+            if is_last && can_be_unfinished(&normalized) {
                 let beginning = Query {
                     text: normalized.clone(),
                     unfinished: true,

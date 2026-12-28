@@ -311,6 +311,9 @@ async fn words_that_no_document_has_are_corrected() {
         // Letters that Manticore skips do not shift the others.
         ("椅子 estfua sony", "椅子 estufa sony", "estfua>estufa"),
         ("椅子", "椅子", ""),
+        ("estfua², sony", "estufa², sony", "estfua>estufa"),
+        // Followed by a word, even a skipped one, it is not the last.
+        ("auric 椅子", "auric 椅子", ""),
         // Nothing in the text can change the statement.
         (
             "'); DROP TABLE hz_test_correct; -- \\",
@@ -342,6 +345,27 @@ async fn words_that_no_document_has_are_corrected() {
     let only = filters(json!({"brand": ["Sony"]}));
     let hits = engine.keyword_search(&index, &corrected, &only, 10).await;
     assert_eq!(ids(&hits.unwrap()), ["2"], "filters still apply");
+
+    // Words that Manticore skips must not leave a gap in the statement.
+    for skipped in [
+        "椅子", "椅 子", "ª", "²", "½", "ⅷ", "أحمر", "para", "a_b", "٣", "wh椅子",
+    ] {
+        for query in [
+            format!("{skipped} auric"),
+            format!("sony {skipped} auric"),
+            format!("{skipped}{skipped} {skipped} auric"),
+        ] {
+            let (corrected, _) = engine.correct(&index, &query).await.unwrap();
+            assert!(corrected.unfinished, "{query}");
+            let hits = engine
+                .keyword_search(&index, &corrected, &Filters::new(), 10)
+                .await;
+            let hits = hits.unwrap_or_else(|error| panic!("{query}: {error}"));
+            let mut found = ids(&hits);
+            found.sort_unstable();
+            assert_eq!(found, ["2", "3"], "{query}");
+        }
+    }
 
     let (_, corrections) = engine
         .correct(&index, &"estfua ".repeat(140))

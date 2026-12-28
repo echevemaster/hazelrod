@@ -16,11 +16,11 @@ pub(crate) struct Word<'a> {
     pub(crate) start: usize,
 }
 
-/// Splits like Manticore does, which takes every symbol as a space.
+/// Splits like Manticore does, which takes everything else as a space.
 pub(crate) fn words(text: &str) -> Vec<Word<'_>> {
     let mut words = Vec::new();
     let mut rest = 0;
-    for part in text.split(|c: char| !c.is_alphanumeric()) {
+    for part in text.split(|c| !is_indexed(c)) {
         if !part.is_empty() {
             words.push(Word {
                 text: part,
@@ -33,10 +33,9 @@ pub(crate) fn words(text: &str) -> Vec<Word<'_>> {
     words
 }
 
-/// Whether Manticore indexes these letters: Latin, Greek and Cyrillic. It skips
-/// others, which would shift the positions of the words after them.
-pub(crate) fn is_indexed(word: &str) -> bool {
-    word.chars().all(|c| c < '\u{530}')
+/// Whether Manticore indexes it: Latin, Greek and Cyrillic letters, and digits.
+fn is_indexed(c: char) -> bool {
+    c < '\u{530}' && (c.is_alphabetic() || c.is_ascii_digit())
 }
 
 /// Whether `normalized` can be `word` in lowercase and without accents.
@@ -129,7 +128,7 @@ mod tests {
 
     #[test]
     fn words_keep_their_place_in_the_query() {
-        let text = " ¿Funda, a_b wh-1000? é";
+        let text = " ¿Funda, a_b wh-1000²? 椅子é";
         let found = words(text);
         let texts: Vec<_> = found.iter().map(|word| word.text).collect();
         assert_eq!(texts, ["Funda", "a", "b", "wh", "1000", "é"]);
