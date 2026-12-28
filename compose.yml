@@ -19,7 +19,7 @@ x-tei: &tei
 
 services:
   hazelrod:
-    image: ghcr.io/echevemaster/hazelrod:0.2.0@sha256:10af963a967b1d7d15500f04d3d62bc37cb40201f76e453812ee4c63840a943d
+    image: ghcr.io/echevemaster/hazelrod:0.2.1@sha256:4f346ab13569fcec4c4e2500ab5992d530f1970ebfaf987dcdf0ac3a07479fe2
     logging: *logging
     restart: unless-stopped
     mem_limit: 512m
