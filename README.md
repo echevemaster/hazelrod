@@ -24,6 +24,7 @@ A hazel rod is the forked branch dowsers use to look for water.
 The default setup is sized for a server with 2 vCPU and 8 GB of memory.
 
 ```bash
+git clone https://github.com/echevemaster/hazelrod.git && cd hazelrod
 export HAZELROD_API_KEY=$(openssl rand -hex 32)
 # Only on ARM machines:
 export TEI_TAG=cpu-arm64-1.9@sha256:798cd7615e060a72ccbdf19aa0ada52289c6a0147490195bafaece6ce04d70f1
@@ -83,6 +84,12 @@ cargo test --workspace -- --ignored    # against the real services
 cargo clippy --workspace --all-targets -- -D warnings
 ```
 
+`compose.yml` runs the published image. To run your changes instead:
+
+```bash
+docker compose -f compose.yml -f compose.dev.yml up -d --build
+```
+
 ### Releasing
 
 1. In a pull request, change `version` in `Cargo.toml` and run `cargo check` to
@@ -95,7 +102,9 @@ cargo clippy --workspace --all-targets -- -D warnings
    ```
 
 GitHub runs the checks, publishes the image for x86 and ARM in
-`ghcr.io/echevemaster/hazelrod`, and creates the release.
+`ghcr.io/echevemaster/hazelrod`, and creates the release. Only then, update the
+image in `compose.yml`, so that it never points to one that does not exist.
+Dependabot proposes that change every week.
 
 ## License
 
