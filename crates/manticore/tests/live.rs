@@ -413,3 +413,91 @@ async fn symbols_in_a_query_are_never_wildcards() {
         engine.delete(&index).await.unwrap();
     }
 }
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn scores_do_not_depend_on_how_manticore_splits_the_data() {
+    let engine = connect();
+    // Short texts first and long ones later, as in two different uploads.
+    let long = "con muchas otras palabras que describen cada detalle del producto ".repeat(8);
+    let names: Vec<String> = (0..40)
+        .map(|n| match n {
+            0..20 => format!("Estufa modelo{n}"),
+            _ => format!("Estufa halógena modelo{n} {long}"),
+        })
+        .collect();
+    let mut results = Vec::new();
+    for (name, split) in [("test_joined", false), ("test_split", true)] {
+        let index = metadata(name);
+        engine.delete(&index).await.ok();
+        engine.create(&index).await.unwrap();
+        for (upload, names) in names.chunks(20).enumerate() {
+            let batch: Vec<_> = names
+                .iter()
+                .enumerate()
+                .map(|(n, name)| {
+                    let source = json!({"sku": upload * 20 + n, "info": {"name": name}});
+                    let document = prepare(&index.definition, source).unwrap();
+                    (document, vec![1.0, 0.0, 0.0])
+                })
+                .collect();
+            engine.upsert(&index, &batch).await.unwrap();
+            if split {
+                let flush = format!("FLUSH RAMCHUNK hz_{name}");
+                let answer = send("/sql?mode=raw", flush).await;
+                assert!(answer.contains(r#""error":"""#), "{answer}");
+            }
+        }
+        let query = Query::new("estufa halogena modelo7");
+        let hits = engine
+            .keyword_search(&index, &query, &Filters::new(), 40)
+            .await
+            .unwrap();
+        assert_eq!(hits.len(), 40);
+        let scores: std::collections::BTreeMap<String, f64> =
+            hits.into_iter().map(|hit| (hit.id, hit.score)).collect();
+        results.push(scores);
+        engine.delete(&index).await.unwrap();
+    }
+    for (id, joined) in &results[0] {
+        let split = results[1][id];
+        assert!(
+            (joined - split).abs() / joined < 0.001,
+            "document {id} scores {joined} together and {split} split"
+        );
+    }
+}
+
+#[tokio::test]
+#[ignore = "needs a running Manticore"]
+async fn boosts_decide_between_fields_and_only_their_proportion_matters() {
+    let engine = connect();
+    let mut scores = Vec::new();
+    for (title, order, first) in [(3, 1, "1"), (1, 3, "2"), (100, 1, "1"), (90, 30, "1")] {
+        let mut index = metadata("test_boosts");
+        index.definition.fields[0].boost = title;
+        index.definition.fields[1].boost = order;
+        engine.delete(&index).await.ok();
+        engine.create(&index).await.unwrap();
+        let sources = [
+            json!({"sku": 1, "info": {"name": "Estufa"}, "order": "mesa"}),
+            json!({"sku": 2, "info": {"name": "Mesa"}, "order": "estufa"}),
+            // Most documents have the word, which must not invert the boosts.
+            json!({"sku": 3, "info": {"name": "Silla"}}),
+        ];
+        let batch = sources.map(|source| {
+            let document = prepare(&index.definition, source).unwrap();
+            (document, vec![1.0, 0.0, 0.0])
+        });
+        engine.upsert(&index, &batch).await.unwrap();
+        let hits = engine
+            .keyword_search(&index, &Query::new("estufa"), &Filters::new(), 10)
+            .await
+            .unwrap();
+        assert_eq!(ids(&hits)[0], first, "boosts {title} and {order}");
+        assert!(hits[0].score > hits[1].score, "it is not a tie");
+        scores.push(hits[0].score);
+        engine.delete(&index).await.unwrap();
+    }
+    assert!((scores[0] - scores[3]).abs() < 2.0, "{scores:?}");
+}
